@@ -582,6 +582,27 @@ test.describe('ページとの関係', () => {
     expect((bottom?.[0] ?? 0) - (word?.[1] ?? 0)).toBeCloseTo(6, 0)
   })
 
+  const tall = '<div style="height:4000px"></div>'
+  for (const [name, html] of [
+    // body の overflow はページ全体のものになり、body 自身は動かない
+    ['body に overflow を付けたページ', `<style>html,body{height:100%;margin:0}body{overflow-x:hidden}</style>${tall}`],
+    [
+      'shadow DOM の中がスクロールするページ',
+      `<style>html,body{height:100%;margin:0}</style><x-app style="display:block;height:100%"><template shadowrootmode="open">
+       <main style="height:100%;overflow:auto">${tall}</main></template></x-app>`,
+    ],
+  ] as const) {
+    test(`描く道具のまま、${name}をホイールで動かせる`, async ({ extension }) => {
+      const { page } = extension
+      await extension.open(html)
+      await extension.startDrawing()
+      await page.mouse.move(500, 300)
+      await page.mouse.wheel(0, 500)
+      const top = () => page.evaluate(() => document.querySelector('x-app')?.shadowRoot?.querySelector('main')?.scrollTop ?? scrollY)
+      await expect.poll(top).toBe(500)
+    })
+  }
+
   test('内側のスクロール領域でも、ホイールが届き、描いたものが中身に付いていく', async ({ extension }) => {
     const { page } = extension
     await extension.open(`<style>html,body{height:100%}body{display:grid;grid:50px 1fr/200px 1fr}main{overflow:auto}</style>

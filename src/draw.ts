@@ -42,16 +42,16 @@ const covers = (tool: DrawTool) => tool === 'mosaic' || tool === 'spotlight'
 const isEditable = (target: EventTarget | undefined) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))
 
-/** その場所で、ホイールの向きに動かせる要素。 */
-function findScrollable(x: number, y: number, deltaY: number): Element | undefined {
-  for (let element = pageElementsAt(x, y)[0] ?? null; element; element = element.parentElement) {
-    const canMove = deltaY < 0 ? element.scrollTop > 0 : element.scrollTop < scrollRange(element) - 1
-    if (canMove && ['auto', 'scroll'].includes(getComputedStyle(element).overflowY)) return element
-  }
-}
-
 const pageElementsAt = (x: number, y: number) =>
   document.elementsFromPoint(x, y).filter((element) => element.localName !== HOST_TAG)
+
+/** その場所にある要素を、shadow DOM の中から外へ順に返す。 */
+function* pathAt(x: number, y: number, root: Document | ShadowRoot = document): Generator<Element> {
+  const top = root.elementsFromPoint(x, y).find((element) => element.localName !== HOST_TAG && root.contains(element))
+  const shadow = top instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(top)
+  if (shadow) yield* pathAt(x, y, shadow)
+  for (let element = top ?? null; element; element = element.parentElement) yield element
+}
 
 class Drawing {
   readonly #host = document.createElement(HOST_TAG)
@@ -824,11 +824,15 @@ class Drawing {
   /** 描く面の上でのホイールを、下にある内側のスクロール領域へ渡す。ページ自体のスクロールはそのまま通る。 */
   #scrollThrough(event: WheelEvent): void {
     if (event.ctrlKey || event.deltaY === 0) return
-    const target = findScrollable(event.clientX, event.clientY, event.deltaY)
-    if (!target || isRootScroller(target) || target === document.documentElement) return
-    event.preventDefault()
-    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1
-    target.scrollBy({ top: event.deltaY * unit, behavior: 'instant' })
+    const top = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1)
+    for (const element of pathAt(event.clientX, event.clientY)) {
+      if (isRootScroller(element)) return
+      if (!['auto', 'scroll'].includes(getComputedStyle(element).overflowY)) continue
+      // body の overflow はページ全体のものになることがあり、見た目の指定だけでは動くか分からないので、動かしてみる
+      const before = element.scrollTop
+      element.scrollBy({ top, behavior: 'instant' })
+      if (element.scrollTop !== before) return event.preventDefault()
+    }
   }
 }
 
