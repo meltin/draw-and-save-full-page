@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
+    "zip": "pnpm build && rm -f draw-and-save-full-page.zip && cd dist && zip -qrX ../draw-and-save-full-page.zip .",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
     "test": "vitest run --dir test",

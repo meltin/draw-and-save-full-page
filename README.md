@@ -2,6 +2,13 @@
 
 ページに直接描いて、描いたものごとページ全体を PNG か PDF で保存する Chrome 拡張。スクロールは自動。
 
+### 入れる
+
+1. [最新のリリース](https://github.com/meltin/draw-and-save-full-page/releases/latest)から `draw-and-save-full-page.zip` をダウンロードし、消さない場所に展開する
+2. `chrome://extensions` で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」で展開したフォルダを選ぶ
+
+Chrome 127 以上が要る。新しい版は、同じフォルダに上書きして ↻ を押し、開いているページも再読み込みすると使える。
+
 ### 描く
 
 拡張のボタンを押して「ページに描く」を選ぶか、`Alt+Shift+D`（Mac は `⌥⇧D`）を押すと、ツールバーが出る。
@@ -51,6 +58,7 @@
 ```sh
 pnpm install
 pnpm build      # dist/ を作る
+pnpm zip        # リリースに添付する zip を作る
 pnpm typecheck
 pnpm lint
 pnpm test       # 計算だけのテスト
@@ -59,7 +67,7 @@ pnpm test:e2e   # 拡張を入れた Chromium で撮り、保存されたファ�
 
 e2e は、初回だけ `pnpm exec playwright install chromium` が要る。
 
-手元の Chrome で使うには、`chrome://extensions` で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」で `dist` を選ぶ。Chrome 127 以上が要る。
+手元で試すには、上の手順で、展開したフォルダの代わりに `dist` を選ぶ。
 
 ### 仕組み
 
@@ -77,4 +85,4 @@ e2e は、初回だけ `pnpm exec playwright install chromium` が要る。
 | `src/layout.ts` | どの画像のどの行をどこに置くか、どこで分けるかの計算 |
 | `src/pdf.ts` | 画像を劣化させずに PDF にする |
 
-アイコンの元は `design/icon.svg`、ツールバーの絵は [Lucide](https://lucide.dev)（ISC）。
+アイコンは [LookHere](https://github.com/meltin/lookhere) と同じ絵（元は `design/icon.svg`）、ツールバーの絵は [Lucide](https://lucide.dev)（ISC）。
