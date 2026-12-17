@@ -4,7 +4,7 @@ import pngIcon from 'lucide-static/icons/image.svg'
 import penIcon from 'lucide-static/icons/pencil.svg'
 import failedIcon from 'lucide-static/icons/triangle-alert.svg'
 import { createIcon } from './icon.ts'
-import type { BackgroundMessage, Format, Message, Status } from './messages.ts'
+import { type BackgroundMessage, describe, type Format, type Message, type Status } from './messages.ts'
 
 const find = <T extends Element>(selector: string, type: new () => T): T => {
   const element = document.querySelector(selector)
@@ -24,21 +24,6 @@ const note = find('#note', HTMLElement)
 const text = (key: string, ...values: string[]) => chrome.i18n.getMessage(key, values)
 const send = (message: BackgroundMessage) => chrome.runtime.sendMessage<BackgroundMessage, Status>(message)
 const activeTab = async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
-
-function describe(status: Status): string {
-  switch (status.phase) {
-    case 'idle':
-      return ''
-    case 'capturing':
-      return text('capturing')
-    case 'saving':
-      return text('saving')
-    case 'done':
-      return status.files > 1 ? text('savedFiles', String(status.files)) : text('saved')
-    case 'failed':
-      return text(status.error)
-  }
-}
 
 function render(status: Status): void {
   const isBusy = status.phase === 'capturing' || status.phase === 'saving'

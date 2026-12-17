@@ -2,6 +2,8 @@ import arrowIcon from 'lucide-static/icons/move-up-right.svg'
 import clearIcon from 'lucide-static/icons/trash-2.svg'
 import closeIcon from 'lucide-static/icons/x.svg'
 import gripIcon from 'lucide-static/icons/grip-horizontal.svg'
+import pdfIcon from 'lucide-static/icons/file-text.svg'
+import pngIcon from 'lucide-static/icons/image.svg'
 import highlighterIcon from 'lucide-static/icons/highlighter.svg'
 import mosaicIcon from 'lucide-static/icons/grid-3x3.svg'
 import penIcon from 'lucide-static/icons/pencil.svg'
@@ -14,10 +16,11 @@ import textIcon from 'lucide-static/icons/type.svg'
 import undoIcon from 'lucide-static/icons/undo-2.svg'
 import counterIcon from './counter.svg'
 import { createIcon } from './icon.ts'
+import type { Format } from './messages.ts'
 import { type DrawTool, WIDTHS } from './shapes.ts'
 
 export type Tool = 'select' | DrawTool
-export type Command = 'undo' | 'redo' | 'clear' | 'save' | 'close'
+export type Command = 'undo' | 'redo' | 'clear' | 'close'
 
 /** 次に描くものの見た目。蛍光ペンの色だけは別に持つ。 */
 export type Style = { color: string; highlighter: string; width: number }
@@ -36,6 +39,7 @@ type Handlers = {
   pick: (tool: Tool) => void
   run: (command: Command) => void
   restyle: (style: Partial<Style>) => void
+  save: (format: Format) => void
 }
 
 const isMac = navigator.platform.startsWith('Mac')
@@ -99,6 +103,7 @@ export class Toolbar {
   readonly #undo: HTMLButtonElement
   readonly #redo: HTMLButtonElement
   readonly #clear: HTMLButtonElement
+  readonly #save: HTMLButtonElement
   readonly #handlers: Handlers
   #scale = 1
 
@@ -115,6 +120,8 @@ export class Toolbar {
     this.#undo = command('undo', undoIcon, isMac ? '⌘Z' : 'Ctrl+Z')
     this.#redo = command('redo', redoIcon, isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z')
     this.#clear = command('clear', clearIcon)
+    this.#save = createButton({ label: text('save'), content: [createIcon(saveIcon)] }, () => this.#toggleFormats())
+    this.#save.ariaExpanded = 'false'
     const buttons = [...this.#tools.values()]
     const grip = createElement('span', 'grip', createIcon(gripIcon))
     this.#bar.role = 'toolbar'
@@ -131,7 +138,7 @@ export class Toolbar {
       this.#redo,
       this.#clear,
       createSeparator(),
-      command('save', saveIcon),
+      this.#save,
       command('close', closeIcon, 'Esc'),
     )
     this.element.append(this.#options, this.#bar)
@@ -148,8 +155,47 @@ export class Toolbar {
     this.#redo.disabled = !state.canRedo
     this.#clear.disabled = state.isEmpty
     const { tool, target, style } = state
+    this.#save.ariaExpanded = 'false'
     if (target) this.#renderOptions(tool, target, style)
     this.#options.classList.toggle('closed', !target)
+  }
+
+  /** 保存する形式を、色や太さと同じ帯で選ぶ。 */
+  #toggleFormats(): void {
+    const isOpen = this.#save.ariaExpanded !== 'true'
+    this.#save.ariaExpanded = String(isOpen)
+    this.#options.classList.toggle('closed', !isOpen)
+    if (!isOpen) return
+    const formats = [
+      { format: 'png', icon: pngIcon },
+      { format: 'pdf', icon: pdfIcon },
+    ] as const
+    this.#show(
+      text('heading'),
+      this.#save,
+      ...formats.map(({ format, icon }) => {
+        const name = format.toUpperCase()
+        return createButton({ label: name, content: [createIcon(icon), name], className: 'format' }, () => {
+          this.#toggleFormats()
+          this.#handlers.save(format)
+        })
+      }),
+    )
+  }
+
+  /** 保存の結果を、保存ボタンの横に出す。 */
+  showNote(note: string): void {
+    const element = createElement('p', 'note', note)
+    element.role = 'status'
+    this.#options.classList.remove('closed')
+    this.#show(text('heading'), this.#save, element)
+  }
+
+  #show(label: string, beside: HTMLElement | undefined, ...content: HTMLElement[]): void {
+    this.#options.replaceChildren(...content)
+    this.#options.role = 'group'
+    this.#options.ariaLabel = label
+    this.#align(beside)
   }
 
   #renderOptions(tool: Tool, target: DrawTool, style: Style): void {
@@ -173,10 +219,8 @@ export class Toolbar {
       return button
     })
     // ぼかしに色はない
-    this.#options.replaceChildren(...(target === 'mosaic' ? [] : [...colors, createSeparator()]), ...widths)
-    this.#options.role = 'group'
-    this.#options.ariaLabel = text('options')
-    this.#alignOptions(tool)
+    const styles = target === 'mosaic' ? widths : [...colors, createSeparator(), ...widths]
+    this.#show(text('options'), this.#tools.get(tool), ...styles)
   }
 
   /** 画面が低くてもすべてのボタンが見えるように、入りきらない分だけ縮める。 */
@@ -186,10 +230,10 @@ export class Toolbar {
     this.element.style.setProperty('--scale', String(this.#scale))
   }
 
-  /** 帯を、選んだツールのボタンの位置から始める。ツールバーからはみ出すなら、終わりにそろえる。 */
-  #alignOptions(tool: Tool): void {
+  /** 帯を、そのボタンの位置から始める。ツールバーからはみ出すなら、終わりにそろえる。 */
+  #align(beside: HTMLElement | undefined): void {
     const bar = this.#bar.getBoundingClientRect()
-    const button = this.#tools.get(tool)?.getBoundingClientRect()
+    const button = beside?.getBoundingClientRect()
     const limit = bar.height - this.#options.getBoundingClientRect().height
     const start = (button?.top ?? bar.top) - bar.top - 6
     this.#options.style.marginTop = `${Math.max(Math.min(start, limit), 0) / this.#scale}px`

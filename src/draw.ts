@@ -1,7 +1,7 @@
 import styles from './draw.css'
 import { allElements, HOST_TAG, isRootScroller, override, pickScroller, scrollerClip, scrollRange } from './dom.ts'
 import { commit, createHistory, type History, redo, undo } from './history.ts'
-import type { BackgroundMessage, MosaicRequest } from './messages.ts'
+import { type BackgroundMessage, describe, type Format, type MosaicRequest, type Status } from './messages.ts'
 import { createMark, createSvg, type MarkElement, mosaicGrid, paintMosaic, updateMark } from './render.ts'
 import { boundsOf, constrain, type DrawTool, HIGHLIGHTER_SCALE, isBox, type Point, rectanglePath, type Shape, stretch, textSize } from './shapes.ts'
 import { type Command, type Style, type Tool, Toolbar, toolForKey } from './toolbar.ts'
@@ -66,6 +66,7 @@ class Drawing {
     pick: (tool) => this.#pick(tool),
     run: (command) => this.#run(command),
     restyle: (style) => this.#restyle(style),
+    save: (format) => void this.#save(format),
   })
   readonly #resize = new ResizeObserver(() => this.#align())
   #scroller = pickScroller()
@@ -386,14 +387,15 @@ class Drawing {
         return this.#setHistory(redo(this.#history))
       case 'clear':
         return this.#setHistory(commit(this.#history, []))
-      case 'save': {
-        const message: BackgroundMessage = { to: 'background', type: 'openPopup' }
-        void chrome.runtime.sendMessage(message)
-        return
-      }
       case 'close':
         return this.close()
     }
+  }
+
+  async #save(format: Format): Promise<void> {
+    const message: BackgroundMessage = { to: 'background', type: 'save', format }
+    const status = await chrome.runtime.sendMessage<BackgroundMessage, Status | null>(message).catch(() => null)
+    if (status) this.#toolbar.showNote(describe(status))
   }
 
   #restyle(style: Partial<Style>): void {

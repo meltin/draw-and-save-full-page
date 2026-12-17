@@ -133,10 +133,19 @@ async function start(tab: Tab, format: Format): Promise<void> {
   }
 }
 
+/** ツールバーからの保存。進み具合と中止は popup が受け持つが、開けなくても保存は進める。 */
+async function saveFromPage({ id, windowId, title = '' }: chrome.tabs.Tab, format: Format): Promise<Status | null> {
+  if (id === undefined) return null
+  const saving = start({ id, windowId, title }, format)
+  chrome.action.openPopup().catch(console.error)
+  await saving
+  const popups = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.POPUP] })
+  return popups.length > 0 ? null : status
+}
+
 function handle(message: BackgroundMessage): Status {
   if (message.type === 'start') void start(message.tab, message.format)
   if (message.type === 'stop') stopRequested = true
-  if (message.type === 'openPopup') chrome.action.openPopup().catch(console.error)
   return status
 }
 
@@ -157,11 +166,18 @@ async function readMosaic(tab: chrome.tabs.Tab | undefined, request: MosaicReque
 chrome.runtime.onMessage.addListener(
   (message: Message, sender, sendResponse: (result: Status | number[] | null) => void) => {
     if (message.to !== 'background') return
-    if (message.type !== 'mosaic') {
+    const { tab } = sender
+    const answer =
+      message.type === 'mosaic'
+        ? readMosaic(tab, message.request)
+        : message.type === 'save' && tab
+          ? saveFromPage(tab, message.format)
+          : null
+    if (!answer) {
       sendResponse(handle(message))
       return
     }
-    readMosaic(sender.tab, message.request).then(sendResponse, (error) => {
+    answer.then(sendResponse, (error) => {
       console.error(error)
       sendResponse(null)
     })

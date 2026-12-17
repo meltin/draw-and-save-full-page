@@ -665,14 +665,38 @@ test.describe('ページとの関係', () => {
     expect(sizes[1]).toEqual(sizes[0])
   })
 
-  test('ツールバーの「保存」で popup が開き、そこから保存できる', async ({ extension }) => {
+  test('ツールバーから形式を選んで保存でき、進み具合は popup に出る', async ({ extension }) => {
+    const { page } = extension
     await extension.open(white(1000, '<style>body{border-top:10px solid #f00}</style>'))
     await extension.startDrawing()
-    await extension.page.getByRole('button', { name: await extension.message('save') }).click()
-    const popup = await extension.attachPopup()
-    await popup.click('png')
-    const image = decode(await extension.saved(popup))
+    await page.getByRole('button', { name: await extension.message('save'), exact: true }).click()
+    await page.getByRole('button', { name: 'PNG' }).click()
+    const image = decode(await extension.saved(await extension.attachPopup()))
     expect(pixel(image, 5, 5)).toEqual(RED)
+    await expect(page.locator('draw-and-save .note')).toHaveCount(0)
+  })
+
+  test('popup を開けないブラウザーでも保存でき、結果や失敗の理由がツールバーに出る', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(1000))
+    await extension.startDrawing()
+    await extension.worker.evaluate(() => {
+      chrome.action.openPopup = () => Promise.reject(new Error('unsupported'))
+    })
+    const save = async (name: string) => {
+      await page.getByRole('button', { name: await extension.message('save'), exact: true }).click()
+      await page.getByRole('button', { name }).click()
+    }
+    const note = page.locator('draw-and-save .note')
+    await save('PDF')
+    await expect(note).toHaveText(await extension.message('saved'), { timeout: 20_000 })
+    expect(extension.downloadNames()).toEqual([expect.stringMatching(/\.pdf$/)])
+
+    await extension.worker.evaluate(() => {
+      chrome.tabs.captureVisibleTab = () => Promise.reject(new Error('broken'))
+    })
+    await save('PNG')
+    await expect(note).toHaveText(await extension.message('errorUnknown'), { timeout: 20_000 })
   })
 
   test('ツールバーは動かせて、画面の外には出ない', async ({ extension }) => {

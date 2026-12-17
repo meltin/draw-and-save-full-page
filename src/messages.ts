@@ -12,6 +12,21 @@ export type Status =
   | { phase: 'done'; files: number }
   | { phase: 'failed'; error: ErrorKey }
 
+export function describe(status: Status): string {
+  switch (status.phase) {
+    case 'idle':
+      return ''
+    case 'capturing':
+      return chrome.i18n.getMessage('capturing')
+    case 'saving':
+      return chrome.i18n.getMessage('saving')
+    case 'done':
+      return status.files > 1 ? chrome.i18n.getMessage('savedFiles', String(status.files)) : chrome.i18n.getMessage('saved')
+    case 'failed':
+      return chrome.i18n.getMessage(status.error)
+  }
+}
+
 /** clip は、内側のスクロール領域を撮るときだけ入る（CSS px）。 */
 export type Geometry = { innerWidth: number; devicePixelRatio: number; clip: Rect | null }
 
@@ -25,7 +40,8 @@ export type BackgroundMessage =
   | { to: 'background'; type: 'start'; format: Format; tab: { id: number; windowId: number; title: string } }
   | { to: 'background'; type: 'stop' }
   | { to: 'background'; type: 'status' }
-  | { to: 'background'; type: 'openPopup' }
+  /** ツールバーから、自分のタブを保存する。終わったときに popup が見えていなければ、結果を返す。 */
+  | { to: 'background'; type: 'save'; format: Format }
   | { to: 'background'; type: 'mosaic'; request: MosaicRequest }
 
 export type OffscreenMessage =
