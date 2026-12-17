@@ -389,6 +389,8 @@ test.describe('番号、スポットライト、ぼかし', () => {
     for (const x of [200, 201, 202, 203]) expect([...bands(image, x, RED), ...bands(image, x, BLUE)]).toEqual([])
     expect(pixel(image, 50, 30)).toEqual(GREEN)
     expectStripes(image, { x: 200, from: 60 })
+    // 撮影中はヘッダーと一緒に隠しているので、終わったら戻っていること
+    await expect(canvas).toBeVisible()
   })
 
   for (const [name, left, right] of [

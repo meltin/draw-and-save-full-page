@@ -190,6 +190,7 @@ class Drawing {
   endCapture(): void {
     this.#layers.page.style.clipPath = ''
     this.#isCapturing = false
+    this.#showMarks()
     this.#updateInteraction()
   }
 
