@@ -3,7 +3,6 @@ import {
   counterRadius,
   HIGHLIGHTER_OPACITY,
   HIGHLIGHTER_SCALE,
-  mosaicCell,
   type Shape,
   shapePath,
   textSize,
@@ -58,7 +57,7 @@ export function updateMark(element: MarkElement, shape: Shape): void {
     return
   }
   const { style } = element
-  if (element instanceof HTMLCanvasElement) {
+  if (tool === 'mosaic') {
     const bounds = boundsOf(points)
     Object.assign(style, { left: px(bounds.x), top: px(bounds.y), width: px(bounds.width), height: px(bounds.height) })
     return
@@ -85,32 +84,55 @@ export function updateMark(element: MarkElement, shape: Shape): void {
 
 export function createMark(shape: Shape): MarkElement {
   const { tool } = shape
-  const element =
-    tool === 'mosaic'
-      ? document.createElement('canvas')
-      : tool === 'text' || tool === 'counter'
-        ? createDiv()
-        : createSvg('svg', {})
+  const element = tool === 'text' || tool === 'counter' || tool === 'mosaic' ? createDiv() : createSvg('svg', {})
   element.setAttribute('class', `mark ${tool}`)
+  if (tool === 'mosaic') element.append(createCanvas(0, 0))
   updateMark(element, shape)
   return element
 }
 
-/** ぼかしのマスの数。 */
-export function mosaicGrid({ points, width }: Shape): { columns: number; rows: number } {
-  const bounds = boundsOf(points)
-  const cell = mosaicCell(width)
-  return { columns: Math.max(Math.round(bounds.width / cell), 1), rows: Math.max(Math.round(bounds.height / cell), 1) }
+function createCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  return canvas
 }
 
-/** ぼかしを、マスごとの色で塗る。 */
-export function paintMosaic(canvas: HTMLCanvasElement, columns: number, rows: number, colors: readonly number[]): void {
-  canvas.width = columns
-  canvas.height = rows
-  const context = canvas.getContext('2d')
-  if (!context) return
-  const pixels = Uint8ClampedArray.from({ length: columns * rows * 4 }, (_, index) =>
-    index % 4 === 3 ? 255 : (colors[Math.floor(index / 4) * 3 + (index % 4)] ?? 128),
-  )
-  context.putImageData(new ImageData(pixels, columns, rows), 0, 0)
+/** 画面を左上からマスに分けた、マスごとの平均の色。 */
+export type Grid = { cell: number; columns: number; rows: number; colors: readonly number[] }
+
+/** ぼかしを、画面の bounds の位置にあるマスの色で塗る。大きさを変えても、マスは画面に対して動かない。 */
+export function paintMosaic(element: MarkElement, { cell, columns, rows, colors }: Grid, bounds: DOMRect): void {
+  const left = Math.floor(bounds.left / cell)
+  const top = Math.floor(bounds.top / cell)
+  const width = Math.max(Math.ceil(bounds.right / cell) - left, 1)
+  const height = Math.max(Math.ceil(bounds.bottom / cell) - top, 1)
+  const canvas = createCanvas(width, height)
+  const pixels = Uint8ClampedArray.from({ length: width * height * 4 }, (_, index) => {
+    const column = left + (Math.floor(index / 4) % width)
+    const row = top + Math.floor(index / 4 / width)
+    if (index % 4 === 3) return 255
+    const isKnown = column >= 0 && column < columns && row >= 0 && row < rows
+    return isKnown ? (colors[(row * columns + column) * 3 + (index % 4)] ?? 128) : 128
+  })
+  canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0)
+  Object.assign(canvas.style, {
+    left: px(left * cell - bounds.left),
+    top: px(top * cell - bounds.top),
+    width: px(width * cell),
+    height: px(height * cell),
+  })
+  element.replaceChildren(canvas)
 }
+
+/** 新しい色が届くまで、前の見た目を引き継ぐ。 */
+export function copyMosaic(from: MarkElement, to: MarkElement): void {
+  const source = from.querySelector('canvas')
+  if (!source || source.width === 0) return
+  const canvas = createCanvas(source.width, source.height)
+  canvas.style.cssText = source.style.cssText
+  canvas.getContext('2d')?.drawImage(source, 0, 0)
+  to.replaceChildren(canvas)
+}
+
+export const isPainted = (element: MarkElement) => element.querySelector('canvas')?.width !== 0

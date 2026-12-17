@@ -62,7 +62,11 @@ svg.mark,
 }
 /* 色が届く前も、下を見せない。角を丸めると、すき間から下が見える */
 .mosaic {
+  overflow: clip;
   background: #808080;
+}
+.mosaic canvas {
+  position: absolute;
   image-rendering: pixelated;
 }
 .mosaic.draft {

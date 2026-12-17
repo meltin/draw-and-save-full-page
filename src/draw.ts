@@ -1,15 +1,17 @@
 import styles from './draw.css'
 import { allElements, HOST_TAG, isRootScroller, override, pickScroller, scrollerClip, scrollRange } from './dom.ts'
 import { commit, createHistory, type History, redo, undo } from './history.ts'
-import { type BackgroundMessage, describe, type Format, type MosaicRequest, type Status } from './messages.ts'
-import { createMark, createSvg, type MarkElement, mosaicGrid, paintMosaic, updateMark } from './render.ts'
-import { boundsOf, constrain, type DrawTool, HIGHLIGHTER_SCALE, isBox, type Point, rectanglePath, type Shape, stretch, textSize } from './shapes.ts'
+import { type BackgroundMessage, describe, type Format, type Status } from './messages.ts'
+import { copyMosaic, createMark, createSvg, type Grid, isPainted, type MarkElement, paintMosaic, updateMark } from './render.ts'
+import { boundsOf, constrain, type DrawTool, HIGHLIGHTER_SCALE, isBox, mosaicCell, type Point, rectanglePath, type Shape, stretch, textSize } from './shapes.ts'
 import { type Command, type Style, type Tool, Toolbar, toolForKey } from './toolbar.ts'
 
 const STYLE_KEY = 'style'
 const DEFAULT_STYLE: Style = { color: '#FF3B30', highlighter: '#FFCC00', width: 4 }
 /** 貼りついた要素からこれだけはみ出していても、その要素に描いたものとみなす。 */
 const PINNED_MARGIN = 12
+/** 読み取った画面の色を、次のぼかしにも使い回す時間。画面を撮れるのは 1 秒に 2 回まで。 */
+const SCREEN_LIFETIME_MS = 1000
 /** ページの端より十分に遠い所。 */
 const FAR = 1e6
 
@@ -21,6 +23,9 @@ type Layer = 'page' | 'scroller'
 type Anchor = { element: Element; origin: Point; isPinned: boolean }
 /** coverOf は、貼りついたものにまたがるぼかしの、そちら側の覆い。本体の要素を指し、本体と一緒に直したり消したりする。 */
 type Mark = { shape: Shape; element: MarkElement; layer: Layer; anchor: Anchor | null; coverOf?: MarkElement }
+
+/** 画面から読み取った色。inked は、描いたものやツールバーの色が混ざっている所（ビューポートの座標）。 */
+type Screen = Grid & { origins: Record<Layer, Point>; readAt: number; inked: readonly DOMRect[] }
 
 const LAYERS = ['page', 'scroller'] as const
 /** 選択の枠の四隅。0 が左か上、1 が右か下。 */
@@ -36,6 +41,7 @@ const nextFrames = () => new Promise<void>((resolve) => requestAnimationFrame(()
 const offsetPoints = (points: readonly Point[], { x, y }: Point) => points.map((point) => ({ x: point.x + x, y: point.y + y }))
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+const inflate = ({ x, y, width, height }: DOMRect, by: number) => new DOMRect(x - by, y - by, width + by * 2, height + by * 2)
 /** 下にあるものを覆うもの。スクロールする中身にかかっていたら、枠ではなく中身のほうに付ける。 */
 const covers = (tool: DrawTool) => tool === 'mosaic' || tool === 'spotlight'
 
@@ -82,7 +88,9 @@ class Drawing {
   #listeners: AbortController | null = null
   #showScrollbar: (() => void) | null = null
   #isCapturing = false
-  #mosaics = Promise.resolve()
+  #screen: Screen | null = null
+  /** 画面の読み取りが重なると、隠しているはずのものが見えてしまうので、ひとつずつ順に行う。 */
+  #reads = Promise.resolve()
 
   constructor() {
     // 拡張を入れ直すと、前の分が動かないまま残っている
@@ -193,6 +201,8 @@ class Drawing {
     this.#isCapturing = false
     this.#showMarks()
     this.#updateInteraction()
+    // 撮影のために読み取りを飛ばしたもの
+    for (const mark of this.#history.present) if (!isPainted(mark.element)) this.#fillMosaic(mark)
   }
 
   /** 道具と、描いたものの当たり判定。撮影中はどれも切り、ページの要素だけが見えるようにする。 */
@@ -259,14 +269,15 @@ class Drawing {
     const mark = this.#place(shape, layer, bounds)
     const added = [mark, ...this.#coversOf(mark)]
     this.#setHistory(commit(this.#history, [...this.#history.present, ...added]))
-    for (const each of added) this.#queueMosaic(each)
+    for (const each of added) this.#fillMosaic(each)
   }
 
   /** 選んでいるものを差し替える。元のものは、取り消しで戻せるように履歴に残る。 */
   #replace(before: Mark, after: Mark, parts: readonly Mark[]): void {
     const marks = this.#without(before, [after, ...parts])
     this.#setHistory(commit(this.#history, marks), after)
-    for (const each of [after, ...parts]) this.#queueMosaic(each, before)
+    if (after.shape.tool === 'mosaic') copyMosaic(before.element, after.element)
+    for (const each of [after, ...parts]) this.#fillMosaic(each)
   }
 
   /** 覆いごと取り除き、代わりがあれば同じ重なりの順に入れる。 */
@@ -509,6 +520,7 @@ class Drawing {
     element.classList.add('draft')
     this.#draft = { shape, element, layer, anchor: null }
     this.#arrange()
+    if (tool === 'mosaic') this.#prepareScreen(width, [element], () => this.#draft && this.#paintMosaic(this.#draft))
     this.#follow(
       this.#surface,
       event,
@@ -565,6 +577,7 @@ class Drawing {
     }
     this.#draft = { ...draft, shape: { ...shape, points: nextPoints() } }
     updateMark(draft.element, this.#draft.shape)
+    if (tool === 'mosaic') this.#paintMosaic(this.#draft)
     this.#updateDims()
   }
 
@@ -665,10 +678,14 @@ class Drawing {
     const points = offsetPoints(mark.shape.points, this.#drift(mark))
     const start = { x: event.clientX, y: event.clientY }
     const preview = { mark: { ...mark, anchor: null, shape: { ...mark.shape, points } }, isMoved: false }
+    const isMosaic = mark.shape.tool === 'mosaic'
+    const painted = [...mark.element.childNodes]
+    if (isMosaic) this.#prepareScreen(mark.shape.width, [], () => preview.isMoved && this.#paintMosaic(preview.mark))
     const finish = () => {
       const moved = preview.isMoved ? this.#place(preview.mark.shape, mark.layer, this.#boundsOf(preview.mark)) : null
       // 元のものは履歴に残るので、見た目を戻しておく
       updateMark(mark.element, mark.shape)
+      if (isMosaic) mark.element.replaceChildren(...painted)
       if (moved) this.#replace(mark, moved, this.#coversOf(moved))
       else this.#arrange()
     }
@@ -682,6 +699,7 @@ class Drawing {
         preview.mark = { ...preview.mark, shape: { ...mark.shape, points: change(points, next) } }
         mark.element.style.translate = ''
         updateMark(mark.element, preview.mark.shape)
+        if (isMosaic) this.#paintMosaic(preview.mark)
         this.#showSelection(preview.mark)
         this.#updateDims(mark, preview.mark)
       },
@@ -756,44 +774,90 @@ class Drawing {
     }
   }
 
-  /** 読み取りが重なると、隠しているはずのものが見えてしまうので、ひとつずつ順に行う。 */
-  #queueMosaic(mark: Mark, before?: Mark): void {
-    this.#mosaics = this.#mosaics.then(() => this.#fillMosaic(mark, before))
+  get #origins(): Record<Layer, Point> {
+    return { page: this.#origin('page'), scroller: this.#origin('scroller') }
   }
 
-  /** ぼかしに、その下にあるものの色を入れる。届くまでは、前の色か灰色で隠しておく。 */
-  async #fillMosaic(mark: Mark, before?: Mark): Promise<void> {
-    const canvas = mark.element
+  /** 読み取ってから、スクロールもマスの変更もしていないか。 */
+  #isCurrent(screen: Screen, cell: number): boolean {
+    const origins = this.#origins
+    return screen.cell === cell && LAYERS.every((layer) => distance(screen.origins[layer], origins[layer]) < 0.5)
+  }
+
+  /** 引いたり動かしたりしている間に見せる色を用意する。hidden は、読み取る間だけ隠すもの。 */
+  #prepareScreen(width: number, hidden: readonly MarkElement[], onReady: () => void): void {
+    const cell = mosaicCell(width)
+    const screen = this.#screen
+    if (screen && this.#isCurrent(screen, cell) && performance.now() - screen.readAt < SCREEN_LIFETIME_MS) return onReady()
+    this.#screen = null
+    this.#reads = this.#reads.then(() => this.#readScreen(cell, hidden)).then(onReady)
+  }
+
+  /**
+   * ぼかしに、その下にあるものの色を入れる。手元の色にほかのものが混ざっていれば読み取り直し、
+   * それまでは仮の色か灰色で隠しておく。
+   */
+  #fillMosaic(mark: Mark): void {
+    const { element, shape } = mark
+    if (shape.tool !== 'mosaic' || this.#paintMosaic(mark)) return
+    this.#reads = this.#reads.then(async () => {
+      if (!element.isConnected || this.#paintMosaic(mark)) return
+      const bounds = element.getBoundingClientRect()
+      const above = this.#history.present.filter((each) => overlaps(this.#inkOf(each), bounds))
+      const toolbar = this.#toolbar.element
+      const hidden = [element, ...above.map((each) => each.element), this.#selection, ...Object.values(this.#dims)]
+      await this.#readScreen(mosaicCell(shape.width), overlaps(this.#toolbarArea, bounds) ? [...hidden, toolbar] : hidden)
+      this.#paintMosaic(mark)
+    })
+  }
+
+  /** 読み取ってある色で塗る。混ざりもののない、いまの画面の色で塗れたら true。 */
+  #paintMosaic(mark: Mark): boolean {
+    const screen = this.#screen
+    const { layer, shape, element } = mark
+    const cell = mosaicCell(shape.width)
+    if (screen?.cell !== cell) return false
+    const { x, y } = screen.origins[layer]
+    const drift = this.#drift(mark)
+    const bounds = boundsOf(offsetPoints(shape.points, { x: x + drift.x, y: y + drift.y }))
+    paintMosaic(element, screen, bounds)
+    return this.#isCurrent(screen, cell) && !screen.inked.some((area) => overlaps(area, bounds))
+  }
+
+  /** 描いたものの色が付いている範囲。SVG の範囲は線の太さを含まないので、選択の枠も含めて入る分だけ広げる。 */
+  #inkOf({ element, shape }: Mark): DOMRect {
+    return inflate((element.querySelector('path') ?? element).getBoundingClientRect(), (shape.width * HIGHLIGHTER_SCALE) / 2 + 10)
+  }
+
+  get #toolbarArea(): DOMRect {
+    // 影の分も含める
+    return inflate(this.#toolbar.element.getBoundingClientRect(), 32)
+  }
+
+  async #readScreen(cell: number, hidden: readonly (HTMLElement | SVGElement)[]): Promise<void> {
     // 撮影中に消すと、下にあるものが写ってしまう
-    if (!(canvas instanceof HTMLCanvasElement) || this.#isCapturing) return
-    const { columns, rows } = mosaicGrid(mark.shape)
-    if (before?.element instanceof HTMLCanvasElement) {
-      canvas.width = before.element.width
-      canvas.height = before.element.height
-      canvas.getContext('2d')?.drawImage(before.element, 0, 0)
+    if (this.#isCapturing) return
+    const inked = () => {
+      const marks = this.#visible().filter(({ element }) => !hidden.includes(element))
+      const isDimmed = !hidden.includes(this.#dims.page) && marks.some(({ shape }) => shape.tool === 'spotlight')
+      return [
+        ...marks.map((mark) => this.#inkOf(mark)),
+        ...(hidden.includes(this.#toolbar.element) ? [] : [this.#toolbarArea]),
+        ...(isDimmed ? [new DOMRect(0, 0, innerWidth, innerHeight)] : []),
+      ]
     }
-    // 自分と、上に重なっているものの色を読み取らないように、その間だけ消す
-    const area = canvas.getBoundingClientRect()
-    const above = this.#history.present
-      .filter(({ element, shape }) => {
-        const { x, y, width, height } = (element.firstElementChild ?? element).getBoundingClientRect()
-        // SVG の範囲は線の太さを含まないので、いちばん太く描かれる場合の分だけ広げる
-        const reach = (shape.width * HIGHLIGHTER_SCALE) / 2
-        return overlaps(new DOMRect(x - reach, y - reach, width + reach * 2, height + reach * 2), area)
-      })
-      .map(({ element }) => element)
-    const hidden = [canvas, ...above, this.#selection, ...Object.values(this.#dims)]
     for (const { style } of hidden) style.visibility = 'hidden'
     await nextFrames()
     // 撮影が始まっていれば、もう見せてある
     if (this.#isCapturing) return
-    if (!canvas.isConnected) return this.#showMarks()
-    const { x, y, width, height } = canvas.getBoundingClientRect()
-    const request: MosaicRequest = { area: { x, y, width, height }, innerWidth, columns, rows }
-    const message: BackgroundMessage = { to: 'background', type: 'mosaic', request }
+    const origins = this.#origins
+    const before = inked()
+    const grid = { cell, columns: Math.ceil(innerWidth / cell), rows: Math.ceil(innerHeight / cell) }
+    const message: BackgroundMessage = { to: 'background', type: 'mosaic', request: { ...grid, innerWidth } }
     const colors = await chrome.runtime.sendMessage<BackgroundMessage, number[] | null>(message).catch(() => null)
-    if (colors) paintMosaic(canvas, columns, rows, colors)
-    if (!this.#isCapturing) this.#showMarks()
+    // 待っている間に描いたものも、写ったかもしれない
+    if (colors) this.#screen = { ...grid, colors, origins, readAt: performance.now(), inked: [...before, ...inked()] }
+    if (!this.#isCapturing) for (const { style } of hidden) style.visibility = ''
   }
 
   #showMarks(): void {

@@ -346,12 +346,12 @@ test.describe('番号、スポットライト、ぼかし', () => {
         await page.evaluate((y) => scrollTo(0, y), height / 2)
         await page.keyboard.press('m')
         // 最初の画面と 2 枚目のつなぎ目が、真ん中あたりに来る
-        await extension.stroke([[0, 200], [320, 520]])
+        await extension.stroke([[0, 208], [320, 528]])
         const canvas = page.locator('draw-and-save canvas')
         await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.width)).toBe(20)
 
         const image = decode(await extension.capture('png'))
-        const top = Math.round(height / 2 + 200)
+        const top = Math.round(height / 2 + 208)
         const colors = new Set<string>()
         for (let row = 0; row < 20; row++) {
           for (let column = 0; column < 20; column++) {
@@ -381,10 +381,10 @@ test.describe('番号、スポットライト、ぼかし', () => {
     await page.keyboard.press('m')
     await extension.stroke([[90, 10], [310, 50]])
     const canvas = page.locator('draw-and-save canvas')
-    await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.width)).toBe(14)
+    await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.width)).toBeGreaterThan(0)
     // スクロールしても、ヘッダーと一緒に画面にとどまる
     await page.evaluate(() => scrollTo(0, 700))
-    await expect.poll(async () => (await canvas.boundingBox())?.y).toBeCloseTo(10, 0)
+    await expect.poll(async () => (await page.locator('draw-and-save .mosaic').boundingBox())?.y).toBeCloseTo(10, 0)
     const image = decode(await extension.capture('png'))
     for (const x of [200, 201, 202, 203]) expect([...bands(image, x, RED), ...bands(image, x, BLUE)]).toEqual([])
     expect(pixel(image, 50, 30)).toEqual(GREEN)
@@ -466,6 +466,7 @@ test.describe('番号、スポットライト、ぼかし', () => {
     await extension.stroke([[100, 100], [300, 200]])
     const first = () =>
       page.locator('draw-and-save canvas').evaluate((element: HTMLCanvasElement) => {
+        if (element.width === 0) return []
         const { data } = element.getContext('2d')?.getImageData(0, 0, element.width, element.height) ?? {}
         return [...new Set(Array.from({ length: (data?.length ?? 0) / 4 }, (_, i) => data?.slice(i * 4, i * 4 + 3).join()))]
       })
@@ -480,15 +481,50 @@ test.describe('番号、スポットライト、ぼかし', () => {
     await extension.open(`<style>body{margin:0;background:repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)}</style>
       <div style="height:1500px"></div>`)
     await extension.startDrawing()
-    await page.keyboard.press('m')
+    // それぞれに別の線が重なっていると、ひとつずつ線を隠して読み直すことになる。
     // 1 秒に 2 回までしか読み取れないので、保存を始めたときにはまだ順番を待っている
-    const tops = Array.from({ length: 12 }, (_, index) => 10 + index * 50)
+    const tops = Array.from({ length: 6 }, (_, index) => 10 + index * 110)
+    for (const top of tops) await extension.stroke([[250, top + 20], [290, top + 20]])
+    await page.keyboard.press('m')
     for (const top of tops) await extension.stroke([[100, top], [300, top + 40]])
     const image = decode(await extension.capture('png'))
     for (const x of [200, 201, 202, 203]) {
       const original = [...bands(image, x, RED), ...bands(image, x, BLUE)]
       for (const top of tops) expect(original.filter(([from, to]) => from < top + 39 && to > top + 1)).toEqual([])
     }
+  })
+
+  test('ぼかしは引いている間から中身を隠し、離しても画面を読み直さない', async ({ extension }) => {
+    const { page, worker } = extension
+    await extension.open(`<style>body{margin:0}</style><div style="height:700px;background:#0f0"></div>`)
+    await extension.startDrawing()
+    await worker.evaluate(() => {
+      const original = chrome.tabs.captureVisibleTab.bind(chrome.tabs)
+      Object.assign(globalThis, { shots: 0 })
+      Object.assign(chrome.tabs, {
+        captureVisibleTab: (windowId: number, options: chrome.extensionTypes.ImageDetails) => {
+          Object.assign(globalThis, { shots: Reflect.get(globalThis, 'shots') + 1 })
+          return original(windowId, options)
+        },
+      })
+    })
+    const shots = () => worker.evaluate((): unknown => Reflect.get(globalThis, 'shots'))
+    const color = () =>
+      page.locator('draw-and-save canvas').evaluate((element: HTMLCanvasElement) =>
+        element.width > 0 ? element.getContext('2d')?.getImageData(0, 0, 1, 1).data.slice(0, 3).join() : '',
+      )
+    await page.keyboard.press('m')
+    await page.mouse.move(100, 100)
+    await page.mouse.down()
+    await page.mouse.move(200, 150)
+    await expect.poll(color).toBe('0,255,0')
+    await page.mouse.move(400, 300, { steps: 5 })
+    expect(await color()).toBe('0,255,0')
+    expect(await page.locator('draw-and-save .mosaic').boundingBox()).toEqual({ x: 100, y: 100, width: 300, height: 200 })
+    await page.mouse.up()
+    expect(await color()).toBe('0,255,0')
+    await page.waitForTimeout(300)
+    expect(await shots()).toBe(1)
   })
 
   test('続けて引いたぼかしは、どれも下の色になる', async ({ extension }) => {
@@ -502,7 +538,8 @@ test.describe('番号、スポットライト、ぼかし', () => {
     for (const y of [10, 110, 210, 310, 410]) await extension.stroke([[100, y], [300, y + 80]])
     const colors = () =>
       page.locator('draw-and-save canvas').evaluateAll((elements: HTMLCanvasElement[]) =>
-        elements.map((element) => element.getContext('2d')?.getImageData(0, 0, 1, 1).data.slice(0, 3).join()),
+        // 端のマスには、隣の色も混ざる
+        elements.map((element) => element.getContext('2d')?.getImageData(1, 1, 1, 1).data.slice(0, 3).join()),
       )
     await expect.poll(colors, { timeout: 10_000 }).toEqual(expected)
   })

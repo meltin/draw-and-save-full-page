@@ -158,9 +158,9 @@ async function readMosaic(tab: chrome.tabs.Tab | undefined, request: MosaicReque
   if (!context) return null
   context.drawImage(bitmap, 0, 0)
   const scale = bitmap.width / request.innerWidth
-  const { x, y, width, height } = request.area
-  const area = { x: x * scale, y: y * scale, width: width * scale, height: height * scale }
-  return averageCells(context.getImageData(0, 0, bitmap.width, bitmap.height), area, request.columns, request.rows)
+  const { cell, columns, rows } = request
+  const area = { x: 0, y: 0, width: columns * cell * scale, height: rows * cell * scale }
+  return averageCells(context.getImageData(0, 0, bitmap.width, bitmap.height), area, columns, rows)
 }
 
 chrome.runtime.onMessage.addListener(

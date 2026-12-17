@@ -33,8 +33,8 @@ export type Geometry = { innerWidth: number; devicePixelRatio: number; clip: Rec
 /** 1 回の撮影の位置（CSS px）。 */
 export type Step = { offset: number; overlayTop: number | null; atEnd: boolean; progress: number }
 
-/** 画面の area（CSS px）を columns × rows のマスに分けた色がほしい。 */
-export type MosaicRequest = { area: Rect; innerWidth: number; columns: number; rows: number }
+/** 画面全体を、左上から 1 辺 cell（CSS px）のマスに分けた色がほしい。 */
+export type MosaicRequest = { cell: number; innerWidth: number; columns: number; rows: number }
 
 export type BackgroundMessage =
   | { to: 'background'; type: 'start'; format: Format; tab: { id: number; windowId: number; title: string } }
