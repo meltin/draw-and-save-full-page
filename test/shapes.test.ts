@@ -1,5 +1,24 @@
-import { describe, expect, test } from 'vitest'
-import { arrowOutline, constrain, shapePath, stretch } from '../src/shapes.ts'
+import { describe, expect, test, vi } from 'vitest'
+import { arrowOutline, centerOf, constrain, shapePath, stretch, turn, turnedBounds } from '../src/shapes.ts'
+
+// Node には DOMRect がない
+vi.stubGlobal(
+  'DOMRect',
+  class {
+    readonly left: number
+    readonly top: number
+    readonly right: number
+    readonly bottom: number
+    constructor(
+      readonly x = 0,
+      readonly y = 0,
+      readonly width = 0,
+      readonly height = 0,
+    ) {
+      ;[this.left, this.top, this.right, this.bottom] = [x, y, x + width, y + height]
+    }
+  },
+)
 
 const origin = { x: 100, y: 100 }
 
@@ -64,8 +83,28 @@ describe('stretch', () => {
     const [, end] = stretch(box, anchor, corner, { x: 210, y: 80 }, true)
     expect((end?.x ?? 0) / (end?.y ?? 1)).toBeCloseTo(2)
   })
+  test('回してあっても、反対の角は画面の上で動かず、引いた角はマウスに付いてくる', () => {
+    const rotation = Math.PI / 6
+    const center = { x: 50, y: 25 }
+    const [fixed, grabbed] = [turn(anchor, center, rotation), turn(corner, center, rotation)]
+    const [dx, dy] = [40, 70]
+    const points = stretch(box, anchor, corner, { x: corner.x + dx, y: corner.y + dy }, false, rotation)
+    const [start = origin, end = origin] = points
+    const moved = centerOf(new DOMRect(start.x, start.y, end.x - start.x, end.y - start.y))
+    expect(turn(start, moved, rotation).x).toBeCloseTo(fixed.x)
+    expect(turn(start, moved, rotation).y).toBeCloseTo(fixed.y)
+    expect(turn(end, moved, rotation).x).toBeCloseTo(grabbed.x + dx)
+    expect(turn(end, moved, rotation).y).toBeCloseTo(grabbed.y + dy)
+  })
   test('まっすぐな横線は、縦に引いても傾かない', () => {
     const line = [{ x: 0, y: 10 }, { x: 100, y: 10 }]
     expect(stretch(line, { x: 0, y: 10 }, { x: 100, y: 10 }, { x: 50, y: 90 }, false)).toEqual([{ x: 0, y: 10 }, { x: 50, y: 10 }])
+  })
+})
+
+describe('turnedBounds', () => {
+  test('直角に回すと、真ん中を保って縦と横が入れ替わる', () => {
+    const { x, y, width, height } = turnedBounds(new DOMRect(0, 0, 100, 40), Math.PI / 2)
+    for (const [actual, expected] of [[x, 30], [y, -30], [width, 40], [height, 100]] as const) expect(actual).toBeCloseTo(expected)
   })
 })

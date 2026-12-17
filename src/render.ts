@@ -1,11 +1,15 @@
 import {
   boundsOf,
+  centerOf,
+  cornersOf,
   counterRadius,
   HIGHLIGHTER_OPACITY,
   HIGHLIGHTER_SCALE,
   type Shape,
   shapePath,
   textSize,
+  turn,
+  turnedBounds,
 } from './shapes.ts'
 
 export type MarkElement = HTMLElement | SVGSVGElement
@@ -23,12 +27,15 @@ export function createSvg<Tag extends keyof SVGElementTagNameMap>(
 
 const px = (value: number) => `${value}px`
 
-function renderPaths({ tool, points, color, width }: Shape): SVGPathElement[] {
+function renderPaths({ tool, points, color, width, rotation = 0 }: Shape): SVGPathElement[] {
+  const center = centerOf(boundsOf(points))
+  const transform = `rotate(${(rotation * 180) / Math.PI} ${center.x} ${center.y})`
   const isFilled = tool === 'arrow'
   const strokeWidth = width * (tool === 'highlighter' ? HIGHLIGHTER_SCALE : 1)
   const d = shapePath(tool, points, width)
   const ink = createSvg('path', {
     d,
+    transform,
     fill: isFilled ? color : 'none',
     stroke: color,
     'stroke-width': String(isFilled ? 1 : strokeWidth),
@@ -40,6 +47,7 @@ function renderPaths({ tool, points, color, width }: Shape): SVGPathElement[] {
   const hit = createSvg('path', {
     class: tool === 'spotlight' ? 'hit inside' : 'hit',
     d: isFilled ? shapePath('pen', points, width) : d,
+    transform,
     fill: 'none',
     'stroke-width': String(Math.max(strokeWidth, 16)),
   })
@@ -51,18 +59,28 @@ const createDiv = () => document.createElement('div')
 
 /** 形に合わせて要素を描き直す。 */
 export function updateMark(element: MarkElement, shape: Shape): void {
-  const { tool, points, color, width } = shape
+  const { tool, points, color, width, rotation = 0 } = shape
   if (element instanceof SVGSVGElement) {
     element.replaceChildren(...renderPaths(shape))
     return
   }
   const { style } = element
   if (tool === 'mosaic') {
+    // マスは画面に対してまっすぐなままなので、回した後を囲む四角に塗り、はみ出した所を切り落とす
     const bounds = boundsOf(points)
-    Object.assign(style, { left: px(bounds.x), top: px(bounds.y), width: px(bounds.width), height: px(bounds.height) })
+    const { x, y, width: outerWidth, height: outerHeight } = turnedBounds(bounds, rotation)
+    const corners = cornersOf(bounds).map((corner) => turn(corner, centerOf(bounds), rotation))
+    Object.assign(style, {
+      left: px(x),
+      top: px(y),
+      width: px(outerWidth),
+      height: px(outerHeight),
+      clipPath: rotation === 0 ? '' : `polygon(${corners.map((each) => `${px(each.x - x)} ${px(each.y - y)}`).join()})`,
+    })
     return
   }
   const { x, y } = points[0] ?? { x: 0, y: 0 }
+  style.rotate = rotation === 0 ? '' : `${rotation}rad`
   if (tool === 'counter') {
     const radius = counterRadius(width)
     element.textContent = String(shape.number)

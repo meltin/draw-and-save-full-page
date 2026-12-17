@@ -263,6 +263,38 @@ test.describe('選択', () => {
     expect(wrong.slice(0, 3)).toEqual([])
   })
 
+  test('角の外側を掴むと回り、見えている場所で選べて、保存にもそのまま写る', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(700))
+    await extension.startDrawing()
+    await page.keyboard.press('r')
+    await extension.stroke([[300, 280], [500, 320]])
+    await page.keyboard.press('v')
+    await page.mouse.click(400, 280)
+    // 右下の角のすぐ外から、真ん中 (400, 300) のまわりに直角に回す
+    await extension.stroke([[512, 332], [368, 412]])
+    const selection = page.locator('draw-and-save .selection')
+    const image = decode(await extension.capture('png'))
+    expect(bands(image, 400, INK)).toEqual([[198, 202], [398, 402]])
+    expect(bands(image, 320, INK)).toEqual([])
+
+    // 元の場所では選べず、見えている場所では選べる
+    await page.mouse.click(320, 280)
+    await expect(selection).toHaveCount(0)
+    await page.mouse.click(400, 200)
+    await expect(selection).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+z')
+    await page.mouse.click(320, 280)
+    await expect(selection).toBeVisible()
+
+    // Shift を押している間は 15 度刻み。14 度ほど回すと 15 度になる
+    await page.keyboard.down('Shift')
+    await extension.stroke([[512, 332], [501, 359]])
+    await page.keyboard.up('Shift')
+    const rotation = () => selection.evaluate((element: HTMLElement) => Number.parseFloat(element.style.rotate))
+    expect(await rotation()).toBeCloseTo(Math.PI / 12)
+  })
+
   test('文字と番号も、動かして大きさを変えられる', async ({ extension }) => {
     const { page } = extension
     await extension.open(white(700))
@@ -453,6 +485,45 @@ test.describe('番号、スポットライト、ぼかし', () => {
       expect(exposed).toEqual([])
     })
   }
+
+  test('回したぼかしは、貼りついた列にまたがっていても、隠した所を隠したまま保存される', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>body{margin:0;display:flex;align-items:flex-start;height:4000px}
+      .secret{background:repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)}</style>
+      <nav class="secret" style="position:sticky;top:0;width:200px;height:400px"></nav>
+      <main class="secret" style="flex:1;height:4000px"></main>`)
+    await extension.startDrawing()
+    await page.evaluate(() => scrollTo(0, 1500))
+    await page.keyboard.press('m')
+    await extension.stroke([[100, 180], [300, 220]])
+    await page.keyboard.press('v')
+    await page.mouse.click(150, 200)
+    // 真ん中 (200, 200) のまわりに 45 度回す
+    await extension.stroke([[312, 232], [257, 302]])
+    const covered = page.locator('draw-and-save .mosaic').first()
+    expect(await covered.evaluate((element: HTMLElement) => element.style.clipPath)).toContain('polygon')
+    const image = decode(await extension.capture('png'))
+    const exposed = (x: number, y: number) =>
+      [0, 1, 2, 3].flatMap((column) => [...bands(image, x + column, RED), ...bands(image, x + column, BLUE)]).filter(([from, to]) => from < y + 8 && to > y - 8)
+    // 回したぼかしの線上。列は先頭の画面に、ページの中身は元の位置に写る
+    expect(exposed(150, 150)).toEqual([])
+    expect(exposed(245, 1745)).toEqual([])
+    expect(exposed(600, 1745)).not.toEqual([])
+  })
+
+  test('回したスポットライトは、回した形に明るくなる', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(700))
+    await extension.startDrawing()
+    await page.keyboard.press('s')
+    await extension.stroke([[300, 280], [500, 320]])
+    await page.keyboard.press('v')
+    await page.mouse.click(400, 300)
+    await extension.stroke([[512, 332], [368, 412]])
+    const image = decode(await extension.capture('png'))
+    expect(bands(image, 400, [255, 255, 255])).toEqual([[200, 400]])
+    expect(bands(image, 320, [255, 255, 255])).toEqual([])
+  })
 
   test('動かしたぼかしは、動かした先の色になり、上に重ねたものの色は拾わない', async ({ extension }) => {
     const { page } = extension

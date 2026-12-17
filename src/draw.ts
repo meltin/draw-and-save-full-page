@@ -3,7 +3,21 @@ import { allElements, HOST_TAG, isRootScroller, override, pickScroller, scroller
 import { commit, createHistory, type History, redo, undo } from './history.ts'
 import { type BackgroundMessage, describe, type Format, type Status } from './messages.ts'
 import { copyMosaic, createMark, createSvg, type Grid, isPainted, type MarkElement, paintMosaic, updateMark } from './render.ts'
-import { boundsOf, constrain, type DrawTool, HIGHLIGHTER_SCALE, isBox, mosaicCell, type Point, rectanglePath, type Shape, stretch, textSize } from './shapes.ts'
+import {
+  boundsOf,
+  centerOf,
+  constrain,
+  type DrawTool,
+  HIGHLIGHTER_SCALE,
+  isBox,
+  mosaicCell,
+  type Point,
+  rectanglePath,
+  type Shape,
+  stretch,
+  textSize,
+  turnedBounds,
+} from './shapes.ts'
 import { type Command, type Style, type Tool, Toolbar, toolForKey } from './toolbar.ts'
 
 const STYLE_KEY = 'style'
@@ -30,6 +44,11 @@ type Screen = Grid & { origins: Record<Layer, Point>; readAt: number; inked: rea
 const LAYERS = ['page', 'scroller'] as const
 /** 選択の枠の四隅。0 が左か上、1 が右か下。 */
 const CORNERS = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }] as const
+
+/** 向きごとのカーソル。22.5 度から 67.5 度の間なら、右下がりの矢印になる。 */
+const RESIZE_CURSORS = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'] as const
+/** Shift を押しながら回すときの刻み。 */
+const ROTATION_STEP = Math.PI / 12
 
 const createDiv = (className: string) => {
   const element = document.createElement('div')
@@ -68,6 +87,7 @@ class Drawing {
   readonly #viewport = createDiv('viewport')
   readonly #surface = createDiv('surface')
   readonly #selection = createDiv('selection')
+  readonly #knobs = CORNERS.map(() => createDiv('knob'))
   readonly #toolbar = new Toolbar({
     pick: (tool) => this.#pick(tool),
     run: (command) => this.#run(command),
@@ -101,8 +121,15 @@ class Drawing {
     this.#root.adoptedStyleSheets = [sheet]
     for (const layer of LAYERS) this.#dims[layer].append(createSvg('path', { 'fill-rule': 'evenodd' }))
     this.#selection.append(
+      // つまみのすぐ外側を掴むと回る
       ...CORNERS.map(({ x, y }) => {
-        const knob = createDiv(x === y ? 'knob' : 'knob rising')
+        const handle = createDiv('turner')
+        Object.assign(handle.style, { left: `${x * 100}%`, top: `${y * 100}%`, scale: `${x ? -1 : 1} ${y ? -1 : 1}` })
+        handle.addEventListener('pointerdown', (event) => this.#turnSelected(event))
+        return handle
+      }),
+      ...CORNERS.map(({ x, y }, index) => {
+        const knob = this.#knobs[index] ?? createDiv('knob')
         Object.assign(knob.style, { left: `${x * 100}%`, top: `${y * 100}%` })
         knob.addEventListener('pointerdown', (event) => this.#stretchSelected(event, { x, y }))
         return knob
@@ -297,7 +324,8 @@ class Drawing {
   /** 下にあるものに合わせて、付ける層と相手を決める。 */
   #place(shape: Shape, drawnLayer: Layer, measured = boundsOf(shape.points), host?: Element): Mark {
     const from = this.#origin(drawnLayer)
-    const bounds = new DOMRect(from.x + measured.x, from.y + measured.y, measured.width, measured.height)
+    const straight = new DOMRect(from.x + measured.x, from.y + measured.y, measured.width, measured.height)
+    const bounds = turnedBounds(straight, shape.rotation)
     const below = pageElementsAt(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
     const pinned = host ?? this.#pinnedAround(below[0], bounds, shape.tool === 'mosaic' ? 0 : PINNED_MARGIN)
     // 貼りついたものにかかっているだけなら、その下のページに付ける
@@ -316,7 +344,8 @@ class Drawing {
   #coversOf({ shape, element, layer, anchor }: Mark): Mark[] {
     if (shape.tool !== 'mosaic') return []
     const { x, y } = this.#origin(layer)
-    const { left, top, right, bottom } = boundsOf(offsetPoints(shape.points, { x, y }))
+    // 回したものは、囲むまっすぐな四角で多めに覆う
+    const { left, top, right, bottom } = turnedBounds(boundsOf(offsetPoints(shape.points, { x, y })), shape.rotation)
     const onTop = pageElementsAt((left + right) / 2, (top + bottom) / 2)[0]
     return [...allElements()].flatMap((host) => {
       if (host.contains(this.#scroller) || anchor?.element === host || !this.#isPinned(host)) return []
@@ -328,7 +357,7 @@ class Drawing {
       const end = { x: Math.min(right, rect.right) - x, y: Math.min(bottom, rect.bottom) - y }
       if (start.x >= end.x || start.y >= end.y) return []
       const points = [start, end]
-      return [{ ...this.#place({ ...shape, points }, layer, boundsOf(points), host), coverOf: element }]
+      return [{ ...this.#place({ ...shape, points, rotation: 0 }, layer, boundsOf(points), host), coverOf: element }]
     })
   }
 
@@ -677,9 +706,9 @@ class Drawing {
     if (!mark || this.#tool !== 'select') return
     this.#select(mark)
     const start = this.#toLayer(event, mark.layer)
-    this.#edit(event, mark, (points, next) => {
+    this.#edit(event, mark, (shape, next) => {
       const { x, y } = this.#toLayer(next, mark.layer)
-      return offsetPoints(points, { x: x - start.x, y: y - start.y })
+      return { ...shape, points: offsetPoints(shape.points, { x: x - start.x, y: y - start.y }) }
     })
   }
 
@@ -688,20 +717,38 @@ class Drawing {
     const mark = this.#selected
     if (event.button !== 0 || !mark) return
     const start = this.#toLayer(event, mark.layer)
-    this.#edit(event, mark, (points, next) => {
-      const { left, top, width, height } = boundsOf(points)
+    this.#edit(event, mark, (shape, next) => {
+      const { left, top, width, height } = boundsOf(shape.points)
       const from = { x: left + width * corner.x, y: top + height * corner.y }
       const anchor = { x: left + width * (1 - corner.x), y: top + height * (1 - corner.y) }
       const { x, y } = this.#toLayer(next, mark.layer)
-      return stretch(points, anchor, from, { x: from.x + x - start.x, y: from.y + y - start.y }, next.shiftKey)
+      const to = { x: from.x + x - start.x, y: from.y + y - start.y }
+      return { ...shape, points: stretch(shape.points, anchor, from, to, next.shiftKey, shape.rotation) }
+    })
+  }
+
+  /** 選んだものを、真ん中のまわりに回す。Shift を押している間は 15 度刻みになる。 */
+  #turnSelected(event: PointerEvent): void {
+    const mark = this.#selected
+    if (event.button !== 0 || !mark) return
+    const [center] = offsetPoints([centerOf(this.#boundsOf(mark))], this.#drift(mark))
+    if (!center) return
+    const angleOf = (at: PointerEvent) => {
+      const { x, y } = this.#toLayer(at, mark.layer)
+      return Math.atan2(y - center.y, x - center.x)
+    }
+    const start = angleOf(event)
+    this.#edit(event, mark, (shape, next) => {
+      const rotation = (shape.rotation ?? 0) + angleOf(next) - start
+      return { ...shape, rotation: next.shiftKey ? Math.round(rotation / ROTATION_STEP) * ROTATION_STEP : rotation }
     })
   }
 
   /** 掴んでいる間は見た目だけを変え、離したときに新しいものと差し替える。 */
-  #edit(event: PointerEvent, mark: Mark, change: (points: readonly Point[], event: PointerEvent) => Point[]): void {
-    const points = offsetPoints(mark.shape.points, this.#drift(mark))
+  #edit(event: PointerEvent, mark: Mark, change: (shape: Shape, event: PointerEvent) => Shape): void {
+    const grabbed = { ...mark.shape, points: offsetPoints(mark.shape.points, this.#drift(mark)) }
     const start = { x: event.clientX, y: event.clientY }
-    const preview = { mark: { ...mark, anchor: null, shape: { ...mark.shape, points } }, isMoved: false }
+    const preview: { mark: Mark; isMoved: boolean } = { mark: { ...mark, anchor: null, shape: grabbed }, isMoved: false }
     const isMosaic = mark.shape.tool === 'mosaic'
     const painted = [...mark.element.childNodes]
     if (isMosaic) this.#prepareScreen(mark.shape.width, [], () => preview.isMoved && this.#paintMosaic(preview.mark))
@@ -720,7 +767,7 @@ class Drawing {
         // 押しただけで少しぶれても、動かしたことにしない
         preview.isMoved ||= distance(start, { x: next.clientX, y: next.clientY }) >= 3
         if (!preview.isMoved) return
-        preview.mark = { ...preview.mark, shape: { ...mark.shape, points: change(points, next) } }
+        preview.mark = { ...preview.mark, shape: change(grabbed, next) }
         mark.element.style.translate = ''
         updateMark(mark.element, preview.mark.shape)
         if (isMosaic) this.#paintMosaic(preview.mark)
@@ -743,10 +790,18 @@ class Drawing {
       top: `${y + drift.y}px`,
       width: `${width}px`,
       height: `${height}px`,
+      rotate: `${mark.shape.rotation ?? 0}rad`,
     })
+    const turned = Math.round((mark.shape.rotation ?? 0) / (Math.PI / 4))
+    for (const [index, { style }] of this.#knobs.entries()) {
+      // 左上と右下は右下がり、ほかの 2 つは右上がり
+      const direction = index === 0 || index === 3 ? 1 : 3
+      style.cursor = RESIZE_CURSORS[(((turned + direction) % 4) + 4) % 4] ?? ''
+    }
     // 文字と番号の大きさは帯で変える。点 1 つだけの線は、伸ばしようがない
     const canStretch = mark.shape.points.length > 1 && Math.max(width, height) > 0
     this.#selection.classList.toggle('fixed-size', !canStretch)
+    this.#selection.classList.toggle('dot', Math.max(width, height) === 0)
   }
 
   /** 下にあるものが描いたときから動いた分。 */
@@ -784,7 +839,7 @@ class Drawing {
         .filter((spot) => spot.layer === layer)
         .map((spot) => {
           const [start, end] = offsetPoints(spot.shape.points, this.#drift(spot))
-          return start && end ? rectanglePath(start, end) : ''
+          return start && end ? rectanglePath(start, end, spot.shape.rotation) : ''
         })
         .join('')
     // 内側のスクロール領域は中の層が暗くするので、枠の層からは抜いておく。重ねると二重に暗くなる
@@ -843,7 +898,8 @@ class Drawing {
     if (screen?.cell !== cell) return false
     const { x, y } = screen.origins[layer]
     const drift = this.#drift(mark)
-    const bounds = boundsOf(offsetPoints(shape.points, { x: x + drift.x, y: y + drift.y }))
+    const straight = boundsOf(offsetPoints(shape.points, { x: x + drift.x, y: y + drift.y }))
+    const bounds = turnedBounds(straight, shape.rotation)
     paintMosaic(element, screen, bounds)
     return this.#isCurrent(screen, cell) && !screen.inked.some((area) => overlaps(area, bounds))
   }

@@ -10,6 +10,8 @@ export type Shape = {
   width: number
   text?: string
   number?: number
+  /** 囲む四角の真ん中で回した角度（ラジアン、時計回り）。points は回す前の位置。 */
+  rotation?: number
 }
 
 /** LookHere と同じ 5 段階。 */
@@ -81,16 +83,16 @@ function smoothPath(points: readonly Point[]): string {
   return `M${at(first)}${curves.join('')}L${at(last)}`
 }
 
-export function rectanglePath(a: Point, b: Point): string {
-  const left = Math.min(a.x, b.x)
-  const top = Math.min(a.y, b.y)
-  const width = Math.abs(b.x - a.x)
-  const height = Math.abs(b.y - a.y)
+/** rotation は、四角の真ん中で回す角度。 */
+export function rectanglePath(a: Point, b: Point, rotation = 0): string {
+  const bounds = boundsOf([a, b])
+  const { left, top, right, bottom, width, height } = bounds
   const r = Math.min(RECTANGLE_RADIUS, width / 2, height / 2)
-  const arc = (x: number, y: number) => `a${format(r)} ${format(r)} 0 0 1 ${format(x)} ${format(y)}`
+  const on = (x: number, y: number) => at(turn({ x, y }, centerOf(bounds), rotation))
+  const arc = `A${format(r)} ${format(r)} 0 0 1 `
   return (
-    `M${at({ x: left + r, y: top })}h${format(width - r * 2)}${arc(r, r)}v${format(height - r * 2)}${arc(-r, r)}` +
-    `h${format(r * 2 - width)}${arc(-r, -r)}v${format(r * 2 - height)}${arc(r, -r)}z`
+    `M${on(left + r, top)}L${on(right - r, top)}${arc}${on(right, top + r)}L${on(right, bottom - r)}${arc}${on(right - r, bottom)}` +
+    `L${on(left + r, bottom)}${arc}${on(left, bottom - r)}L${on(left, top + r)}${arc}${on(left + r, top)}z`
   )
 }
 
@@ -114,16 +116,55 @@ export function boundsOf(points: readonly Point[]): DOMRect {
   return new DOMRect(left, top, Math.max(...xs) - left, Math.max(...ys) - top)
 }
 
+export const centerOf = ({ x, y, width, height }: DOMRect): Point => ({ x: x + width / 2, y: y + height / 2 })
+
+/** point を center のまわりに回す。 */
+export function turn({ x, y }: Point, center: Point, rotation: number): Point {
+  const [dx, dy] = [x - center.x, y - center.y]
+  const [sin, cos] = [Math.sin(rotation), Math.cos(rotation)]
+  return { x: center.x + dx * cos - dy * sin, y: center.y + dx * sin + dy * cos }
+}
+
+export const cornersOf = ({ left, top, right, bottom }: DOMRect): Point[] => [
+  { x: left, y: top },
+  { x: right, y: top },
+  { x: right, y: bottom },
+  { x: left, y: bottom },
+]
+
+/** bounds を真ん中で回したものを、すっぽり囲むまっすぐな四角。 */
+export function turnedBounds(bounds: DOMRect, rotation = 0): DOMRect {
+  if (rotation === 0) return bounds
+  return boundsOf(cornersOf(bounds).map((corner) => turn(corner, centerOf(bounds), rotation)))
+}
+
 /**
  * 角のつまみを from から to へ動かしたときの点。反対の角 anchor は動かない。
  * keepRatio なら、つまみを anchor との対角線の上だけで動かす。
+ * 回してあるものは、anchor と from は回す前の位置、to は from に画面の上で動かした分を足した位置で渡す。
  */
-export function stretch(points: readonly Point[], anchor: Point, from: Point, to: Point, keepRatio: boolean): Point[] {
+export function stretch(
+  points: readonly Point[],
+  anchor: Point,
+  from: Point,
+  to: Point,
+  keepRatio: boolean,
+  rotation = 0,
+): Point[] {
   const size = { x: from.x - anchor.x, y: from.y - anchor.y }
-  const next = { x: to.x - anchor.x, y: to.y - anchor.y }
+  const local = turn(to, from, -rotation)
+  const next = { x: local.x - anchor.x, y: local.y - anchor.y }
   const uniform = (next.x * size.x + next.y * size.y) / (size.x ** 2 + size.y ** 2 || 1)
   // まっすぐな線のように幅や高さがなければ、その向きには伸ばさない
   const scaleX = size.x === 0 ? 1 : keepRatio ? uniform : next.x / size.x
   const scaleY = size.y === 0 ? 1 : keepRatio ? uniform : next.y / size.y
-  return points.map(({ x, y }) => ({ x: anchor.x + (x - anchor.x) * scaleX, y: anchor.y + (y - anchor.y) * scaleY }))
+  const stretched = points.map(({ x, y }) => ({
+    x: anchor.x + (x - anchor.x) * scaleX,
+    y: anchor.y + (y - anchor.y) * scaleY,
+  }))
+  if (rotation === 0) return stretched
+  // 大きさが変わると回す中心も動くので、反対の角が画面の上でずれた分を戻す
+  const before = turn(anchor, centerOf(boundsOf(points)), rotation)
+  const after = turn(anchor, centerOf(boundsOf(stretched)), rotation)
+  return stretched.map(({ x, y }) => ({ x: x + before.x - after.x, y: y + before.y - after.y }))
 }
