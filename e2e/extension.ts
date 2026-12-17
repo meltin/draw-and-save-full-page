@@ -110,6 +110,12 @@ export class Extension {
     expect(this.#completed).toEqual([])
   }
 
+  /** popup はタブを切り替えると閉じるので、開き直したときに出る内容を確かめる。 */
+  async expectStatus(error: ErrorKey): Promise<void> {
+    await this.page.bringToFront()
+    await this.expectFailure(await this.openPopup(), error)
+  }
+
   downloadNames = () => [...this.#completed]
 }
 

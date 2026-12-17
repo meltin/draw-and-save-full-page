@@ -21,19 +21,23 @@ const nextPaint = () =>
 
 function override(element: HTMLElement | SVGElement, styles: Record<string, string>): () => void {
   const { style } = element
-  const hadAttribute = element.hasAttribute('style')
+  const original = element.getAttribute('style')
   const previous = Object.keys(styles).map((name) => ({
     name,
     value: style.getPropertyValue(name),
     priority: style.getPropertyPriority(name),
   }))
   for (const [name, value] of Object.entries(styles)) style.setProperty(name, value, 'important')
+  const overridden = element.getAttribute('style')
   return () => {
-    for (const { name, value, priority } of previous) {
-      if (value) style.setProperty(name, value, priority)
-      else style.removeProperty(name)
+    if (element.getAttribute('style') === overridden) {
+      if (original === null) element.removeAttribute('style')
+      else element.setAttribute('style', original)
+      return
     }
-    if (!hadAttribute && style.length === 0) element.removeAttribute('style')
+    // 撮影中にページ側も style を変えていたら、こちらが変えた分だけを戻す
+    for (const { name, value, priority } of previous) style.setProperty(name, value, priority)
+    if (original === null && style.length === 0) element.removeAttribute('style')
   }
 }
 
@@ -46,6 +50,9 @@ function* allElements(root: Document | ShadowRoot = document): Generator<HTMLEle
     if (shadow) yield* allElements(shadow)
   }
 }
+
+const offsetInParent = (element: Element) =>
+  element.getBoundingClientRect().top - (element.parentElement?.getBoundingClientRect().top ?? 0)
 
 const scrollRange = (element: Element) => element.scrollHeight - element.clientHeight
 
@@ -78,6 +85,8 @@ class PageCapture {
   readonly #scroller = pickScroller()
   readonly #isRoot = this.#scroller === document.scrollingElement
   readonly #pinned = new Map<HTMLElement | SVGElement, Pinned>()
+  /** 先頭の画面で、入れ物の端に当たって止まっていた sticky と、その入れ物の中での位置。 */
+  readonly #frozen = new Map<HTMLElement | SVGElement, number>()
   readonly #undo: (() => void)[] = []
   readonly #paused = new Set<Animation>()
   #size = { width: innerWidth, height: innerHeight }
@@ -156,6 +165,7 @@ class PageCapture {
   restore(): void {
     for (const { show } of this.#pinned.values()) show?.()
     this.#pinned.clear()
+    this.#frozen.clear()
     for (const undo of this.#undo.splice(0).toReversed()) undo()
     for (const animation of this.#paused) if (animation.playState === 'paused') animation.play()
     this.#paused.clear()
@@ -236,8 +246,9 @@ class PageCapture {
 
   #visibleImages(): HTMLImageElement[] {
     return [...document.images].filter((image) => {
-      const { top, bottom, width } = image.getBoundingClientRect()
-      return bottom > 0 && top < innerHeight && width > 0
+      // 寸法の指定がない画像は、読み込むまで大きさが 0 なので、大きさでは絞らない
+      const { top, bottom } = image.getBoundingClientRect()
+      return bottom > 0 && top < innerHeight
     })
   }
 
@@ -264,9 +275,7 @@ class PageCapture {
     for (const element of allElements()) {
       const style = getComputedStyle(element)
       if (style.display === 'none') continue
-      if (style.position === 'sticky' && (style.top !== 'auto' || style.bottom !== 'auto')) {
-        this.#undo.push(override(element, { top: 'auto', bottom: 'auto' }))
-      }
+      if (style.position === 'sticky' && (style.top !== 'auto' || style.bottom !== 'auto')) this.#unstick(element)
       if (style.backgroundAttachment.includes('fixed')) {
         this.#undo.push(override(element, { 'background-attachment': 'scroll' }))
       }
@@ -274,9 +283,28 @@ class PageCapture {
         this.#undo.push(override(element, { 'content-visibility': 'visible' }))
       }
       if (!this.#isPinnedElement(element, style) || this.#isInsidePinned(element)) continue
-      const { top, height } = element.getBoundingClientRect()
-      this.#pinned.set(element, { edge: top + height / 2 <= innerHeight / 2 ? 'first' : 'last', show: null })
+      const { top } = element.getBoundingClientRect()
+      this.#pinned.set(element, { edge: top < innerHeight / 2 ? 'first' : 'last', show: null })
     }
+    for (const [element, offset] of this.#frozen) {
+      const correction = offset - offsetInParent(element)
+      const top = Number.parseFloat(element.style.top) + correction
+      if (Math.abs(correction) > 0.1) element.style.setProperty('top', `${top}px`, 'important')
+    }
+  }
+
+  /** sticky を本来の位置に戻す。 */
+  #unstick(element: HTMLElement | SVGElement): void {
+    const { bottom } = element.getBoundingClientRect()
+    const before = offsetInParent(element)
+    const isStuckToBottom = bottom <= innerHeight
+    this.#undo.push(override(element, { top: 'auto', bottom: 'auto' }))
+    const shift = before - offsetInParent(element)
+    if (!this.#isFirst || isStuckToBottom || Math.abs(shift) < 0.5) return
+    // align-self: flex-end と bottom の組み合わせなど、本来の位置が入れ物の末尾にある縦長の列。
+    // 先頭で見えていた位置に置かないと、ページが伸びるたびに動いて何度も写る。
+    this.#undo.push(override(element, { position: 'relative', top: `${shift}px` }))
+    this.#frozen.set(element, before)
   }
 
   #isPinnedElement(element: HTMLElement | SVGElement, { position, zIndex }: CSSStyleDeclaration): boolean {
