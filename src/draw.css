@@ -70,6 +70,11 @@ svg.mark,
   background: none;
   outline: 2px solid var(--accent);
 }
+/* 色を待つ間の枠。読み取りに写っても目立たない色にする */
+.mosaic.pending {
+  background: none;
+  outline: 2px solid rgb(128 128 128 / 0.6);
+}
 
 /* 選択。描いたもののない所では、ページをそのまま操作できる */
 .hit {

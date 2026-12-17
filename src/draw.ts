@@ -585,10 +585,10 @@ class Drawing {
       }),
     }
     const element = createMark(shape)
-    element.classList.add('draft')
+    element.classList.add('draft', 'pending')
     this.#draft = { shape, element, layer, anchor: null }
     this.#arrange()
-    if (tool === 'mosaic') this.#prepareScreen(width, element, () => this.#draft && this.#paintMosaic(this.#draft))
+    if (tool === 'mosaic') this.#prepareScreen(width, () => this.#draft && this.#paintMosaic(this.#draft))
     this.#follow(
       this.#surface,
       event,
@@ -784,7 +784,7 @@ class Drawing {
     const preview: { mark: Mark; isMoved: boolean } = { mark: { ...mark, anchor: null, shape: grabbed }, isMoved: false }
     const isMosaic = mark.shape.tool === 'mosaic'
     const painted = [...mark.element.childNodes]
-    if (isMosaic) this.#prepareScreen(mark.shape.width, mark.element, () => preview.isMoved && this.#paintMosaic(preview.mark))
+    if (isMosaic) this.#prepareScreen(mark.shape.width, () => preview.isMoved && this.#paintMosaic(preview.mark))
     const finish = () => {
       const moved = preview.isMoved ? this.#place(preview.mark.shape, mark.layer, this.#boundsOf(preview.mark)) : null
       // 元のものは履歴に残るので、見た目を戻しておく
@@ -891,45 +891,42 @@ class Drawing {
   }
 
   /** 読み取ってから、スクロールもマスの変更もしていないか。 */
-  #isCurrent(screen: Screen, cell: number): boolean {
+  #isCurrent(cell: number): boolean {
+    const screen = this.#screen
     const origins = this.#origins
-    return screen.cell === cell && LAYERS.every((layer) => distance(screen.origins[layer], origins[layer]) < 0.5)
+    return screen?.cell === cell && LAYERS.every((layer) => distance(screen.origins[layer], origins[layer]) < 0.5)
   }
 
   /** 引いたり動かしたりしている間に見せる色を用意する。手元に色があればすぐに使い、古ければ読み直す。 */
-  #prepareScreen(width: number, element: MarkElement, onReady: () => void): void {
+  #prepareScreen(width: number, onReady: () => void): void {
     const cell = mosaicCell(width)
-    if (this.#screen && this.#isCurrent(this.#screen, cell)) onReady()
-    // まだ色がなければ、読み取りに写らないように、届くまで見せない
-    if (!isPainted(element)) element.style.visibility = 'hidden'
-    this.#reads = this.#reads
-      .then(() => this.#readScreen(cell))
-      .then(() => {
-        element.style.visibility = ''
-        onReady()
-      })
+    if (this.#isCurrent(cell)) onReady()
+    this.#reads = this.#reads.then(() => this.#readScreen(cell)).then(onReady)
   }
 
   /** ぼかしを引き始めたときにすぐ色が出るように、先に画面を読んでおく。 */
   #readAhead(): void {
     if (this.#tool !== 'mosaic' || this.#draft || this.#isReading) return
     const cell = mosaicCell(this.#style.width)
-    if (this.#screen && this.#isCurrent(this.#screen, cell)) return
+    if (this.#isCurrent(cell)) return
     this.#reads = this.#reads.then(() => this.#readScreen(cell))
   }
 
   /** ぼかしに、その下にあるものの色を入れる。 */
   #fillMosaic(mark: Mark): void {
     const { element, shape } = mark
-    if (shape.tool !== 'mosaic' || this.#paintMosaic(mark)) return
-    if (!isPainted(element)) element.style.visibility = 'hidden'
+    const cell = mosaicCell(shape.width)
+    if (shape.tool !== 'mosaic' || (this.#paintMosaic(mark) && this.#isCurrent(cell))) return
+    // 色が届くまでは枠だけを見せる。灰色で塗ると、それが読み取りに写る
+    if (!isPainted(element)) element.classList.add('pending')
     this.#reads = this.#reads.then(async () => {
       if (!this.#paintMosaic(mark)) {
-        await this.#readScreen(mosaicCell(shape.width), [element, this.#selection])
+        // 塗ってあるものは、下の色を知るために、読み取る間だけ隠す
+        await this.#readScreen(cell, isPainted(element) ? [element] : [])
         this.#paintMosaic(mark)
       }
       // 読み取れなくても、灰色で隠しておく
-      element.style.visibility = ''
+      element.classList.remove('pending')
     })
   }
 
@@ -945,14 +942,19 @@ class Drawing {
     const bounds = turnedBounds(straight, shape.rotation)
     const { left, top, right, bottom } = bounds
     const isInside = left >= 0 && top >= 0 && right <= screen.columns * cell && bottom <= screen.rows * cell
-    if (!isInside && !this.#isCurrent(screen, cell)) return false
+    if (!isInside && !this.#isCurrent(cell)) return false
     paintMosaic(element, screen, bounds)
+    element.classList.remove('pending')
     return true
   }
 
   /** ぼかしより上に重なっている、描いたものやツールバーの色が付いている所。塗ってあるぼかしは、下の色そのものなので含めない。 */
   #inks(): Ink[] {
     const marks = this.#visible().flatMap(({ element, shape }): Ink[] => {
+      // 引いている途中や色を待っているぼかしは、枠だけ
+      if (element.matches('.mosaic:is(.draft, .pending)') && element instanceof HTMLElement) {
+        return [{ ...boxOf(element, 8), isFilled: false }]
+      }
       if (covers(shape.tool)) return []
       if (element instanceof HTMLElement) return [boxOf(element, INK_MARGIN, shape.rotation)]
       const path = element.querySelector('path')
@@ -962,12 +964,8 @@ class Drawing {
       const width = Number(path.getAttribute('stroke-width')) + INK_MARGIN
       return [{ path: path.getAttribute('d') ?? '', matrix: { a, b, c, d, e, f }, width, isFilled: shape.tool === 'arrow' }]
     })
-    // 選択の枠と、引いている途中のぼかしの枠は、縁だけ
-    const draft = this.#draft?.element
-    const frames = [
-      ...(this.#selected ? [boxOf(this.#selection, 24, this.#selected.shape.rotation)] : []),
-      ...(draft instanceof HTMLElement ? [boxOf(draft, 8)] : []),
-    ].map((frame) => ({ ...frame, isFilled: false }))
+    // 選択の枠は、縁とつまみだけ
+    const frames = this.#selected ? [{ ...boxOf(this.#selection, 24, this.#selected.shape.rotation), isFilled: false }] : []
     return [...marks, ...frames, ...this.#toolbar.panels.map((panel) => boxOf(panel, TOOLBAR_SHADOW * 2))]
   }
 
@@ -986,8 +984,8 @@ class Drawing {
 
   /** 画面の色を読み取る。hidden は、読み取る間だけ隠すもの。 */
   async #readScreen(cell: number, hidden: readonly MarkElement[] = []): Promise<void> {
-    const screen = this.#screen
-    const isFresh = screen && this.#isCurrent(screen, cell) && performance.now() - screen.readAt < SCREEN_LIFETIME_MS
+    const age = performance.now() - (this.#screen?.readAt ?? 0)
+    const isFresh = this.#isCurrent(cell) && age < SCREEN_LIFETIME_MS
     // 撮影中に消すと、下にあるものが写ってしまう
     if (isFresh || this.#isCapturing) return
     this.#isReading = true
@@ -1008,7 +1006,10 @@ class Drawing {
 
   #showMarks(): void {
     const marks = [...this.#history.present.map(({ element }) => element), this.#selection, ...Object.values(this.#dims)]
-    for (const { style } of marks) style.visibility = ''
+    for (const { style, classList } of marks) {
+      style.visibility = ''
+      classList.remove('pending')
+    }
   }
 
   /** 内側のスクロール領域に描いたものを、その領域の動きに合わせる。 */

@@ -587,6 +587,8 @@ test.describe('番号、スポットライト、ぼかし', () => {
     // 線の太さの分だけかかる
     await extension.stroke([[100, 200], [300, 260]])
     await page.keyboard.press('m')
+    // 色が届く前に引くと、待っている間の枠の色がわずかに混ざる
+    await page.waitForTimeout(600)
     await extension.stroke([[100, 100], [300, 200]])
     const first = () =>
       page.locator('draw-and-save canvas').evaluate((element: HTMLCanvasElement) => {
@@ -609,7 +611,7 @@ test.describe('番号、スポットライト、ぼかし', () => {
     await page.keyboard.press('m')
     await extension.stroke([[100, 100], [300, 140]])
     const element = page.locator('draw-and-save .mosaic')
-    await expect(element).toHaveCSS('visibility', 'hidden')
+    await expect(element).toHaveClass(/pending/)
     const image = decode(await extension.capture('png'))
     for (const x of [200, 201, 202, 203]) {
       const original = [...bands(image, x, RED), ...bands(image, x, BLUE)]
@@ -618,12 +620,13 @@ test.describe('番号、スポットライト、ぼかし', () => {
     }
   })
 
-  for (const { name, key, stroke } of [
+  for (const { name, key, stroke, wait = 600 } of [
     { name: '何もない所', key: 'm', stroke: null },
+    { name: '道具を選んだ直後', key: 'm', stroke: null, wait: 0 },
     { name: '前のぼかしの隣', key: 'm', stroke: [[100, 60], [400, 98]] },
     { name: '線の下', key: 'p', stroke: [[80, 150], [420, 150]] },
     { name: 'スポットライトの外', key: 's', stroke: [[500, 300], [600, 400]] },
-  ] satisfies { name: string; key: string; stroke: [number, number][] | null }[]) {
+  ] satisfies { name: string; key: string; stroke: [number, number][] | null; wait?: number }[]) {
     test(`${name}でぼかしを引いて離しても、何も消えず、下の色だけになる`, async ({ extension }) => {
       const { page } = extension
       await extension.open(`<style>body{margin:0}</style><div style="height:700px;background:rgb(40,160,200)"></div>`)
@@ -640,9 +643,12 @@ test.describe('番号、スポットライト、ぼかし', () => {
         const watch = () => {
           const marks = document.querySelector('draw-and-save')?.shadowRoot?.querySelectorAll('.mark, .dim') ?? []
           for (const mark of marks) {
-            const isVisible = getComputedStyle(mark).visibility === 'visible' && mark.querySelector('canvas')?.width !== 0
-            if (isVisible) seen.add(mark)
-            else if (seen.has(mark) || !mark.classList.contains('draft')) lost.push(mark.outerHTML.slice(0, 80))
+            // 色が届くまでは、枠だけが見えている
+            const isPending = mark.classList.contains('pending')
+            const isGray = mark.querySelector('canvas')?.width === 0 && !isPending
+            const isVisible = getComputedStyle(mark).visibility === 'visible' && !isGray
+            if (!isVisible || (isPending && seen.has(mark))) lost.push(mark.outerHTML.slice(0, 80))
+            if (!isPending) seen.add(mark)
           }
           requestAnimationFrame(watch)
         }
@@ -650,7 +656,7 @@ test.describe('番号、スポットライト、ぼかし', () => {
       })
       await page.keyboard.press('m')
       await page.mouse.move(100, 100)
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(wait)
       await extension.stroke([[100, 100], [400, 200]])
       await page.waitForTimeout(1000)
       expect(await page.evaluate((): unknown => Reflect.get(globalThis, 'lost'))).toEqual([])
@@ -659,9 +665,9 @@ test.describe('番号、スポットライト、ぼかし', () => {
         return [...data]
       })
       expect(colors.length).toBeGreaterThan(0)
-      // 幕の暗さを戻すときの端数は許す
+      // 幕の暗さを戻すときの端数と、色を待つ間の枠の分は許す。線の色が混ざれば 50 ほどずれる
       const expected = [40, 160, 200, 255]
-      expect(colors.filter((value, index) => Math.abs(value - (expected[index % 4] ?? 0)) > 3)).toEqual([])
+      expect(colors.filter((value, index) => Math.abs(value - (expected[index % 4] ?? 0)) > 16)).toEqual([])
     })
   }
 
@@ -686,6 +692,9 @@ test.describe('番号、スポットライト、ぼかし', () => {
       )
     await page.keyboard.press('m')
     await page.mouse.move(100, 100)
+    // 先読みが終わってから引く
+    await expect.poll(shots).toBe(1)
+    await page.waitForTimeout(300)
     await page.mouse.down()
     await page.mouse.move(200, 150)
     await expect.poll(color).toBe('0,255,0')
