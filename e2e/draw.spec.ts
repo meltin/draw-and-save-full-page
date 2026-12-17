@@ -719,7 +719,12 @@ test.describe('番号、スポットライト、ぼかし', () => {
     const colors = () =>
       page.locator('draw-and-save canvas').evaluateAll((elements: HTMLCanvasElement[]) =>
         // 端のマスには、隣の色も混ざる
-        elements.map((element) => element.getContext('2d')?.getImageData(1, 1, 1, 1).data.slice(0, 3).join()),
+        // 色を待つ間の枠の分だけ、わずかにずれることがある
+        elements.map((element) =>
+          [...(element.getContext('2d')?.getImageData(1, 1, 1, 1).data.slice(0, 3) ?? [])]
+            .map((value) => (value > 235 ? 255 : value < 20 ? 0 : value))
+            .join(),
+        ),
       )
     await expect.poll(colors, { timeout: 10_000 }).toEqual(expected)
   })
