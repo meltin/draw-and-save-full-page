@@ -135,6 +135,8 @@ chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse: (
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== 'toggle-drawing' || tab?.id === undefined) return
+  // 撮影の途中で出し入れすると、ツールバーが写ったり、線が途中から消えたりする
+  if (status.phase === 'capturing') return
   const target = { tabId: tab.id }
   // Chrome が許さないページでは何も起きない
   chrome.scripting

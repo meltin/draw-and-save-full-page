@@ -79,7 +79,7 @@ test.describe('描く', () => {
     expect(bands(page, 150, INK)).toEqual([[98, 102]])
   })
 
-  test('道具の帯やツールバーは写らず、描くものはページの高さを変えない', async ({ extension }) => {
+  test('道具の帯やツールバーは写らない', async ({ extension }) => {
     const { page } = extension
     await extension.open(stripes(2000))
     await extension.startDrawing()
@@ -92,6 +92,24 @@ test.describe('描く', () => {
     await expect(page.locator('draw-and-save .bar')).toBeVisible()
   })
 
+  test('ページの右下の端からはみ出して描いても、保存する大きさは変わらない', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(1500))
+    await extension.startDrawing()
+    await page.mouse.wheel(0, 5000)
+    const viewport = await page.evaluate(() => [innerWidth, innerHeight, document.documentElement.scrollHeight] as const)
+    const [width, height, full] = viewport
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(full - height)
+    await page.keyboard.press('h')
+    await extension.stroke([[width - 100, height - 3], [width - 2, height - 3]])
+    await page.keyboard.press('t')
+    await page.mouse.click(width - 20, height - 60)
+    await page.keyboard.type('long text\n\n\n\n\n\n\nend')
+    await page.keyboard.press('Escape')
+    expect(await page.evaluate(() => [innerWidth, innerHeight, document.documentElement.scrollHeight])).toEqual(viewport)
+    expect(decode(await extension.capture('png'))).toMatchObject({ width, height: 1500 })
+  })
+
   test('Shift を押している間は、まっすぐな線になる', async ({ extension }) => {
     const { page } = extension
     await extension.open(white(700))
@@ -101,6 +119,35 @@ test.describe('描く', () => {
     await page.keyboard.up('Shift')
     const image = decode(await extension.capture('png'))
     for (const x of [120, 250, 380]) expect(bands(image, x, INK)).toEqual([[98, 102]])
+  })
+})
+
+test.describe('ショートカット', () => {
+  test('描く道具を出し入れでき、撮影中は効かない', async ({ extension }) => {
+    const { page, worker } = extension
+    const bar = page.locator('draw-and-save .bar')
+    // 押したのと同じ知らせを送る。Playwright のキー入力は、拡張のショートカットには届かない
+    const press = () =>
+      worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+        Reflect.get(chrome.commands.onCommand, 'dispatch').call(chrome.commands.onCommand, 'toggle-drawing', tab)
+      })
+    await extension.open(stripes(4000))
+    await extension.startDrawing()
+    await press()
+    await expect(bar).toBeHidden()
+    await press()
+    await expect(bar).toBeVisible()
+    await extension.stroke([[100, 100], [200, 100]])
+
+    const popup = await extension.openPopup()
+    await popup.click('png')
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
+    await press()
+    const image = decode(await extension.saved(popup))
+    expect(bands(image, 150, INK)).toEqual([[98, 102]])
+    expectStripes(image, { x: 500 })
+    await expect(bar).toBeVisible()
   })
 })
 
