@@ -1,14 +1,14 @@
 import {
+  BOX_RADIUS,
   boundsOf,
   centerOf,
-  cornersOf,
   counterRadius,
   HIGHLIGHTER_OPACITY,
   HIGHLIGHTER_SCALE,
+  rectanglePath,
   type Shape,
   shapePath,
   textSize,
-  turn,
   turnedBounds,
 } from './shapes.ts'
 
@@ -69,13 +69,19 @@ export function updateMark(element: MarkElement, shape: Shape): void {
     // マスは画面に対してまっすぐなままなので、回した後を囲む四角に塗り、はみ出した所を切り落とす
     const bounds = boundsOf(points)
     const { x, y, width: outerWidth, height: outerHeight } = turnedBounds(bounds, rotation)
-    const corners = cornersOf(bounds).map((corner) => turn(corner, centerOf(bounds), rotation))
+    const outline = rectanglePath(
+      { x: bounds.left - x, y: bounds.top - y },
+      { x: bounds.right - x, y: bounds.bottom - y },
+      rotation,
+    )
     Object.assign(style, {
       left: px(x),
       top: px(y),
       width: px(outerWidth),
       height: px(outerHeight),
-      clipPath: rotation === 0 ? '' : `polygon(${corners.map((each) => `${px(each.x - x)} ${px(each.y - y)}`).join()})`,
+      // clip-path だけで丸めると、引いている途中の枠まで切れてしまう
+      borderRadius: rotation === 0 ? (shape.radius ?? px(BOX_RADIUS)) : '',
+      clipPath: rotation === 0 ? '' : `path("${outline}")`,
     })
     return
   }

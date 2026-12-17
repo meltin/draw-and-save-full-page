@@ -57,9 +57,11 @@ svg.mark,
   text-align: center;
   user-select: none;
 }
-/* 色が届く前も、下を見せない。角を丸めると、すき間から下が見える */
 .mosaic {
   overflow: clip;
+}
+/* 色が届く前も、下を見せない。届いたあとも残すと、丸い角の縁に灰色がにじむ */
+.mosaic:has(canvas[width='0']) {
   background: #808080;
 }
 .mosaic canvas {
@@ -67,12 +69,11 @@ svg.mark,
   image-rendering: pixelated;
 }
 .mosaic.draft {
-  background: none;
   outline: 2px solid var(--accent);
 }
 /* 色を待つ間の枠。読み取りに写っても目立たない色にする */
 .mosaic.pending {
-  background: none;
+  background: none !important;
   outline: 2px solid rgb(128 128 128 / 0.6);
 }
 
@@ -151,7 +152,8 @@ textarea.text {
   overflow: hidden;
   resize: none;
   field-sizing: content;
-  border-radius: 1px;
+  /* 外側の枠で 8px ほどになる */
+  border-radius: 3px;
   outline: 2px solid var(--accent);
   outline-offset: 5px;
   caret-color: currentColor;

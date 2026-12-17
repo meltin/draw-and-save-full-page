@@ -12,6 +12,8 @@ export type Shape = {
   number?: number
   /** 囲む四角の真ん中で回した角度（ラジアン、時計回り）。points は回す前の位置。 */
   rotation?: number
+  /** ぼかしの角の丸み（border-radius の値）。なければ、どの角も BOX_RADIUS。 */
+  radius?: string
 }
 
 /** LookHere と同じ 5 段階。 */
@@ -27,7 +29,8 @@ export const mosaicCell = (width: number) => 8 + width * 2
 /** 四角で囲んで決めるもの。 */
 export const isBox = (tool: DrawTool) => tool === 'rectangle' || tool === 'mosaic' || tool === 'spotlight'
 
-const RECTANGLE_RADIUS = 4
+/** 四角、ぼかし、スポットライトの角の丸み。LookHere と同じ。 */
+export const BOX_RADIUS = 8
 const format = (value: number) => String(Math.round(value * 100) / 100)
 const at = ({ x, y }: Point) => `${format(x)} ${format(y)}`
 
@@ -89,7 +92,7 @@ function smoothPath(points: readonly Point[]): string {
 export function rectanglePath(a: Point, b: Point, rotation = 0): string {
   const bounds = boundsOf([a, b])
   const { left, top, right, bottom, width, height } = bounds
-  const r = Math.min(RECTANGLE_RADIUS, width / 2, height / 2)
+  const r = Math.min(BOX_RADIUS, width / 2, height / 2)
   const on = (x: number, y: number) => at(turn({ x, y }, centerOf(bounds), rotation))
   const arc = `A${format(r)} ${format(r)} 0 0 1 `
   return (

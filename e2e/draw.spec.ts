@@ -81,7 +81,8 @@ test.describe('描く', () => {
     await page.mouse.up()
 
     const image = decode(await extension.capture('png'))
-    expect(bands(image, 100, INK)).toEqual([[100, 2400]])
+    // 線の真ん中では、角の丸みの分だけ短い
+    expect(bands(image, 100, INK)).toEqual([[102, 2398]])
     expect(bands(image, 200, INK)).toEqual([[98, 102], [2398, 2402]])
     expectStripes(image, { x: 5 })
   })
@@ -440,6 +441,8 @@ test.describe('番号、スポットライト、ぼかし', () => {
         const colors = new Set<string>()
         for (let row = 0; row < 20; row++) {
           for (let column = 0; column < 20; column++) {
+            // 四隅のマスは、角の丸みで欠ける
+            if (row % 19 === 0 && column % 19 === 0) continue
             // 境目のにじみを避けて、マスの内側を見る
             const inside = [2, 5, 8, 11, 14].flatMap((dy) =>
               [2, 5, 8, 11, 14].map((dx) =>
@@ -539,6 +542,58 @@ test.describe('番号、スポットライト、ぼかし', () => {
     })
   }
 
+  test('四角、ぼかし、スポットライトの角は、保存しても丸い', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>body{margin:0}</style><div style="height:700px;background:#0f0"></div>`)
+    await extension.startDrawing()
+    await page.keyboard.press('r')
+    await extension.stroke([[100, 100], [200, 160]])
+    await page.keyboard.press('m')
+    await page.waitForTimeout(600)
+    await extension.stroke([[300, 100], [400, 160]])
+    // ぼかしの色が下と同じだと形が分からないので、描いたあとでページの色を変える
+    await page.evaluate(() => document.querySelector('div')?.style.setProperty('background', '#fff'))
+    await page.keyboard.press('s')
+    await extension.stroke([[500, 100], [600, 160]])
+    const image = decode(await extension.capture('png'))
+    const outside = pixel(image, 700, 130)
+    for (const left of [100, 300, 500]) {
+      // 半径 8 の角では、頂点から 1px 内側はまだ外。辺の途中なら中に入っている
+      // 四角の線は、頂点の外へ太さの半分だけはみ出す
+      const inset = left === 100 ? -1 : 1
+      for (const x of [left + inset, left + 99 - inset]) {
+        for (const y of [100 + inset, 159 - inset]) expect(pixel(image, x, y)).toEqual(outside)
+      }
+      expect(pixel(image, left + 1, 130)).not.toEqual(outside)
+      expect(pixel(image, left + 50, 101)).not.toEqual(outside)
+    }
+  })
+
+  test('貼りついた列にまたがるぼかしは、継ぎ目の角からも中身が見えない', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>body{margin:0;display:flex;align-items:flex-start;height:4000px;background:#fff}</style>
+      <nav style="position:sticky;top:0;width:200px;height:400px;background:#f00"></nav>
+      <main style="flex:1;height:4000px;background:#00f"></main>`)
+    await extension.startDrawing()
+    await page.evaluate(() => scrollTo(0, 1500))
+    await page.keyboard.press('m')
+    await page.waitForTimeout(600)
+    await extension.stroke([[100, 100], [300, 160]])
+    // 塗った色と見分けられるように、あとで色を入れ替える
+    await page.evaluate(() => {
+      document.querySelector('nav')?.style.setProperty('background', '#0f0')
+      document.querySelector('main')?.style.setProperty('background', '#0f0')
+    })
+    const image = decode(await extension.capture('png'))
+    for (const y of [100, 101, 158, 159]) {
+      expect(pixel(image, 199, y)).not.toEqual(GREEN)
+      expect(pixel(image, 200, y + 1500)).not.toEqual(GREEN)
+    }
+    // 外側の角は丸い
+    expect(pixel(image, 101, 101)).toEqual(GREEN)
+    expect(pixel(image, 298, 1601)).toEqual(GREEN)
+  })
+
   test('回したぼかしは、貼りついた列にまたがっていても、隠した所を隠したまま保存される', async ({ extension }) => {
     const { page } = extension
     await extension.open(`<style>body{margin:0;display:flex;align-items:flex-start;height:4000px}
@@ -554,7 +609,7 @@ test.describe('番号、スポットライト、ぼかし', () => {
     // 真ん中 (200, 200) のまわりに 45 度回す
     await extension.stroke([[312, 232], [257, 302]])
     const covered = page.locator('draw-and-save .mosaic').first()
-    expect(await covered.evaluate((element: HTMLElement) => element.style.clipPath)).toContain('polygon')
+    expect(await covered.evaluate((element: HTMLElement) => element.style.clipPath)).toContain('path')
     const image = decode(await extension.capture('png'))
     const exposed = (x: number, y: number) =>
       [0, 1, 2, 3].flatMap((column) => [...bands(image, x + column, RED), ...bands(image, x + column, BLUE)]).filter(([from, to]) => from < y + 8 && to > y - 8)

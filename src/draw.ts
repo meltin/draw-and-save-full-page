@@ -4,6 +4,7 @@ import { commit, createHistory, type History, redo, undo } from './history.ts'
 import { type BackgroundMessage, describe, type Dim, type Format, type Ink, type Status } from './messages.ts'
 import { copyMosaic, createMark, createSvg, type Grid, isPainted, type MarkElement, paintMosaic, updateMark } from './render.ts'
 import {
+  BOX_RADIUS,
   boundsOf,
   centerOf,
   constrain,
@@ -371,7 +372,13 @@ class Drawing {
       const end = { x: Math.min(right, rect.right) - x, y: Math.min(bottom, rect.bottom) - y }
       if (start.x >= end.x || start.y >= end.y) return []
       const points = [start, end]
-      return [{ ...this.#place({ ...shape, points, rotation: 0 }, layer, boundsOf(points), host), coverOf: element }]
+      // 継ぎ目の角まで丸めると、保存したときにそこから中身が見える。本体の角にあたる所だけを丸める
+      const [isLeft, isTop, isRight, isBottom] = [rect.left <= left, rect.top <= top, rect.right >= right, rect.bottom >= bottom]
+      const radius = [isLeft && isTop, isRight && isTop, isRight && isBottom, isLeft && isBottom]
+        .map((isOuter) => (isOuter && !shape.rotation ? `${BOX_RADIUS}px` : '0'))
+        .join(' ')
+      const cover = this.#place({ ...shape, points, rotation: 0, radius }, layer, boundsOf(points), host)
+      return [{ ...cover, coverOf: element }]
     })
   }
 
