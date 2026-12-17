@@ -145,6 +145,9 @@ textarea.text {
   caret-color: currentColor;
   pointer-events: auto;
 }
+.selectable textarea.text {
+  cursor: text;
+}
 
 .surface {
   position: fixed;

@@ -84,7 +84,8 @@ class Drawing {
   /** 描いている途中のもの。 */
   #draft: Mark | null = null
   #selected: Mark | null = null
-  #editor: { element: HTMLTextAreaElement; layer: Layer } | null = null
+  /** 文字の入力欄。before は、書き直しているもの。 */
+  #editor: { element: HTMLTextAreaElement; layer: Layer; shape: Shape; before?: Mark } | null = null
   #listeners: AbortController | null = null
   #showScrollbar: (() => void) | null = null
   #isCapturing = false
@@ -118,6 +119,10 @@ class Drawing {
       layer.addEventListener('mousedown', (event) => {
         if (event.target !== this.#editor?.element) event.preventDefault()
       })
+      // 押すたびに要素を並べ直すので、dblclick は届かない
+      layer.addEventListener('mouseup', (event) => {
+        if (event.detail === 2 && this.#selected?.shape.tool === 'text') this.#rewrite(this.#selected)
+      })
     }
     void this.#loadStyle()
   }
@@ -145,7 +150,9 @@ class Drawing {
     window.addEventListener(
       'pointerdown',
       (event) => {
-        if (event.target !== this.#host) this.#select(null)
+        if (event.target === this.#host) return
+        this.#finishText()
+        this.#select(null)
       },
       { capture: true, signal },
     )
@@ -601,33 +608,48 @@ class Drawing {
   #startText(event: PointerEvent): void {
     const layer = this.#layerAt(event)
     const { x, y } = this.#toLayer(event, layer)
+    const { color, width } = this.#style
+    // 押した所が、1 行目の高さの真ん中になるようにする
+    this.#openEditor({ tool: 'text', points: [{ x, y: y - textSize(width) * 0.65 }], color, width }, layer)
+  }
+
+  /** 確定した文字を、色も大きさもそのままで書き直す。 */
+  #rewrite(before: Mark): void {
+    const points = offsetPoints(before.shape.points, this.#drift(before))
+    this.#select(null)
+    before.element.toggleAttribute('hidden', true)
+    this.#openEditor({ ...before.shape, points }, before.layer, before)
+  }
+
+  #openEditor(shape: Shape, layer: Layer, before?: Mark): void {
     const element = document.createElement('textarea')
+    updateMark(element, shape)
     element.className = 'text'
+    element.value = shape.text ?? ''
     element.rows = 1
     element.spellcheck = false
     element.ariaLabel = chrome.i18n.getMessage('tool_text')
-    const size = textSize(this.#style.width)
-    element.style.color = this.#style.color
-    element.style.fontSize = `${size}px`
-    element.style.left = `${x}px`
-    element.style.top = `${y - size * 0.65}px`
-    this.#editor = { element, layer }
+    this.#editor = { element, layer, shape, before }
     this.#layers[layer].append(element)
     element.focus({ preventScroll: true })
   }
 
   #finishText(): void {
     if (!this.#editor) return
-    const { element: editor, layer } = this.#editor
+    const { element: editor, layer, shape: started, before } = this.#editor
     this.#editor = null
-    const { left, top, width, height } = editor.getBoundingClientRect()
-    const origin = this.#origin(layer)
-    const point = { x: Number.parseFloat(editor.style.left), y: Number.parseFloat(editor.style.top) }
+    const { offsetLeft, offsetTop, offsetWidth, offsetHeight, value: text } = editor
+    const bounds = new DOMRect(offsetLeft, offsetTop, offsetWidth, offsetHeight)
     editor.remove()
-    if (editor.value.trim() === '') return
-    const { color, width: thickness } = this.#style
-    const shape: Shape = { tool: 'text', points: [point], color, width: thickness, text: editor.value }
-    this.#add(shape, layer, new DOMRect(left - origin.x, top - origin.y, width, height))
+    const shape = { ...started, text }
+    const isEmpty = text.trim() === ''
+    if (!before) {
+      if (!isEmpty) this.#add(shape, layer, bounds)
+      return
+    }
+    before.element.toggleAttribute('hidden', false)
+    if (isEmpty) this.#setHistory(commit(this.#history, this.#without(before)))
+    else if (text !== before.shape.text) this.#replace(before, this.#place(shape, layer, bounds), [])
   }
 
   #select(mark: Mark | null): void {
@@ -647,6 +669,8 @@ class Drawing {
   #grab(event: PointerEvent): void {
     const target = event.target
     if (event.button !== 0 || !(target instanceof Node) || this.#selection.contains(target)) return
+    if (target === this.#editor?.element) return
+    this.#finishText()
     const { present } = this.#history
     const grabbed = present.findLast(({ element }) => element.contains(target))
     const mark = present.find(({ element }) => element === grabbed?.coverOf) ?? grabbed

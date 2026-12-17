@@ -568,6 +568,57 @@ test.describe('文字', () => {
     await expect(page.locator('draw-and-save .text')).toHaveText('ペン\nprt')
   })
 
+  test('ダブルクリックで、色と大きさと位置を変えずに書き直せる', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(700))
+    await extension.startDrawing()
+    await page.keyboard.press('t')
+    await page.getByRole('button', { name: await extension.message('color_blue') }).click()
+    await page.mouse.click(300, 200)
+    await page.keyboard.type('Helo')
+    await page.keyboard.press('Escape')
+    // 次に描くものの色を変えても、書き直す文字には移らない
+    await page.keyboard.press('p')
+    await page.getByRole('button', { name: await extension.message('color_green') }).click()
+
+    const text = page.locator('draw-and-save div.text')
+    const editor = page.locator('draw-and-save textarea')
+    const look = async () => {
+      const { x, y, height } = (await text.boundingBox()) ?? {}
+      return { x, y, height, color: await text.evaluate((element) => getComputedStyle(element).color) }
+    }
+    const before = await look()
+    await page.keyboard.press('v')
+    await page.mouse.dblclick(320, 200)
+    await expect(editor).toBeFocused()
+    await expect(text).toBeHidden()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.type('Hello v2')
+    await page.keyboard.press('Escape')
+    await expect(text).toHaveText('Hello v2')
+    expect(await look()).toEqual(before)
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(text).toHaveText('Helo')
+
+    // 変えずに確定しても、履歴は増えない
+    await page.mouse.dblclick(320, 200)
+    await page.keyboard.press('Escape')
+    await expect(text).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+Shift+z')
+    await expect(text).toHaveText('Hello v2')
+
+    // ページを押しても確定し、空にすると消える
+    await page.mouse.dblclick(320, 200)
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('Backspace')
+    await page.mouse.click(600, 500)
+    await expect(editor).toHaveCount(0)
+    await expect(text).toHaveCount(0)
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(text).toHaveText('Hello v2')
+    await expect(text).toBeVisible()
+  })
+
   test('確定しても位置が動かない', async ({ extension }) => {
     const { page } = extension
     await extension.open(white(700))
