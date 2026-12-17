@@ -1,0 +1,25 @@
+{
+  "name": "draw-and-save-full-page",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run --dir test",
+    "test:e2e": "pnpm build && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "@types/pngjs": "^6.0.5",
+    "esbuild": "^0.28.2",
+    "oxlint": "^1.98.0",
+    "pngjs": "^7.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
