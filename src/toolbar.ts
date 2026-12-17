@@ -149,6 +149,11 @@ export class Toolbar {
     })
   }
 
+  /** いま見えている、ツールバーと帯。 */
+  get panels(): HTMLElement[] {
+    return [this.#bar, this.#options].filter((panel) => panel.checkVisibility({ visibilityProperty: true }))
+  }
+
   update(state: ToolbarState): void {
     for (const [tool, button] of this.#tools) button.ariaPressed = String(tool === state.tool)
     this.#undo.disabled = !state.canUndo

@@ -16,6 +16,8 @@ export type Shape = {
 
 /** LookHere と同じ 5 段階。 */
 export const WIDTHS = [2, 4, 6, 10, 16] as const
+/** スポットライトの外の暗さ。 */
+export const DIM_OPACITY = 0.55
 export const HIGHLIGHTER_SCALE = 4.5
 export const HIGHLIGHTER_OPACITY = 0.4
 export const textSize = (width: number) => 10 + width * 3

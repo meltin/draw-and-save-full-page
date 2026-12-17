@@ -10,6 +10,7 @@ import type {
   Step,
 } from './messages.ts'
 import { averageCells } from './mosaic.ts'
+import { DIM_OPACITY } from './shapes.ts'
 
 /** captureVisibleTab は 1 秒に 2 回まで。 */
 const SHOT_INTERVAL_MS = 510
@@ -149,6 +150,8 @@ function handle(message: BackgroundMessage): Status {
   return status
 }
 
+const toPath = (path: string) => new Path2D(path)
+
 /** いま見えている画面から、マスごとの平均の色を求める。ページには色だけを返し、元の画像は渡さない。 */
 async function readMosaic(tab: chrome.tabs.Tab | undefined, request: MosaicRequest): Promise<number[] | null> {
   if (tab?.id === undefined || status.phase === 'capturing') return null
@@ -158,7 +161,32 @@ async function readMosaic(tab: chrome.tabs.Tab | undefined, request: MosaicReque
   if (!context) return null
   context.drawImage(bitmap, 0, 0)
   const scale = bitmap.width / request.innerWidth
-  const { cell, columns, rows } = request
+  const { cell, columns, rows, inks, dims } = request
+  const toPixels = (matrix: DOMMatrix2DInit) => new DOMMatrix([scale, 0, 0, scale, 0, 0]).multiply(DOMMatrix.fromMatrix(matrix))
+  // 黒を重ねて暗くした色は、覆い焼きでちょうど元に戻る
+  const level = DIM_OPACITY * 255
+  context.fillStyle = `rgb(${level} ${level} ${level})`
+  context.globalCompositeOperation = 'color-dodge'
+  for (const { path, matrix, clip } of dims) {
+    context.save()
+    context.setTransform(scale, 0, 0, scale, 0, 0)
+    context.beginPath()
+    context.rect(clip.x, clip.y, clip.width, clip.height)
+    context.clip()
+    context.setTransform(toPixels(matrix))
+    context.fill(toPath(path), 'evenodd')
+    context.restore()
+  }
+  // 上に重ねたものは、透明にして色の平均から外す
+  context.globalCompositeOperation = 'destination-out'
+  context.fillStyle = context.strokeStyle = '#000'
+  context.lineCap = context.lineJoin = 'round'
+  for (const { path, matrix, width, isFilled } of inks) {
+    context.setTransform(toPixels(matrix))
+    context.lineWidth = width
+    if (isFilled) context.fill(toPath(path))
+    context.stroke(toPath(path))
+  }
   const area = { x: 0, y: 0, width: columns * cell * scale, height: rows * cell * scale }
   return averageCells(context.getImageData(0, 0, bitmap.width, bitmap.height), area, columns, rows)
 }

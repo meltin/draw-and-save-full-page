@@ -1,4 +1,4 @@
-import { expect, test } from './extension.ts'
+import { type Extension, expect, test } from './extension.ts'
 import { bands, BLUE, decodePdf, decodePng, expectStripes, GREEN, pixel, RED, redSvg, STRIPE, stripeColor, stripes } from './pixels.ts'
 
 const INK = [255, 59, 48]
@@ -8,6 +8,23 @@ const decode = ([file]: Buffer[]) => decodePng(file ?? Buffer.alloc(0))
 const thickness = (band: number[] | undefined) => (band?.[1] ?? 0) - (band?.[0] ?? 0)
 const white = (height: number, extra = '') =>
   `<style>body{margin:0;background:#fff}</style><div style="height:${height}px"></div>${extra}`
+
+/** 大きな画面のように、色の読み取りに時間がかかるようにする。count 回目まで。 */
+const slowDownReading = ({ worker }: Extension, ms: number, count = Infinity) =>
+  worker.evaluate(
+    ([delay, limit]) => {
+      const original = chrome.tabs.captureVisibleTab.bind(chrome.tabs)
+      const calls: number[] = []
+      Object.assign(chrome.tabs, {
+        captureVisibleTab: async (windowId: number, options: chrome.extensionTypes.ImageDetails) => {
+          const dataUrl = await original(windowId, options)
+          if (calls.push(1) <= limit) await new Promise((resolve) => setTimeout(resolve, delay))
+          return dataUrl
+        },
+      })
+    },
+    [ms, count === Infinity ? Number.MAX_SAFE_INTEGER : count] as const,
+  )
 
 test.describe('描く', () => {
   test('矢印以外の道具で描いたものが、ページの位置のとおりに保存される', async ({ extension }) => {
@@ -588,18 +605,65 @@ test.describe('番号、スポットライト、ぼかし', () => {
     await extension.open(`<style>body{margin:0;background:repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)}</style>
       <div style="height:1500px"></div>`)
     await extension.startDrawing()
-    // それぞれに別の線が重なっていると、ひとつずつ線を隠して読み直すことになる。
-    // 1 秒に 2 回までしか読み取れないので、保存を始めたときにはまだ順番を待っている
-    const tops = Array.from({ length: 6 }, (_, index) => 10 + index * 110)
-    for (const top of tops) await extension.stroke([[250, top + 20], [290, top + 20]])
+    await slowDownReading(extension, 4000, 1)
     await page.keyboard.press('m')
-    for (const top of tops) await extension.stroke([[100, top], [300, top + 40]])
+    await extension.stroke([[100, 100], [300, 140]])
+    const element = page.locator('draw-and-save .mosaic')
+    await expect(element).toHaveCSS('visibility', 'hidden')
     const image = decode(await extension.capture('png'))
     for (const x of [200, 201, 202, 203]) {
       const original = [...bands(image, x, RED), ...bands(image, x, BLUE)]
-      for (const top of tops) expect(original.filter(([from, to]) => from < top + 39 && to > top + 1)).toEqual([])
+      expect(original.filter(([from, to]) => from < 139 && to > 101)).toEqual([])
+      expect(original).not.toEqual([])
     }
   })
+
+  for (const { name, key, stroke } of [
+    { name: '何もない所', key: 'm', stroke: null },
+    { name: '前のぼかしの隣', key: 'm', stroke: [[100, 60], [400, 98]] },
+    { name: '線の下', key: 'p', stroke: [[80, 150], [420, 150]] },
+    { name: 'スポットライトの外', key: 's', stroke: [[500, 300], [600, 400]] },
+  ] satisfies { name: string; key: string; stroke: [number, number][] | null }[]) {
+    test(`${name}でぼかしを引いて離しても、何も消えず、下の色だけになる`, async ({ extension }) => {
+      const { page } = extension
+      await extension.open(`<style>body{margin:0}</style><div style="height:700px;background:rgb(40,160,200)"></div>`)
+      await extension.startDrawing()
+      await page.keyboard.press(key)
+      if (stroke) await extension.stroke(stroke)
+      await page.waitForTimeout(600)
+      await slowDownReading(extension, 250)
+      // 見えているものが途中で消えたり灰色に戻ったりしないかを、毎フレーム見る
+      await page.evaluate(() => {
+        const seen = new Set<Element>()
+        const lost: string[] = []
+        Object.assign(globalThis, { lost })
+        const watch = () => {
+          const marks = document.querySelector('draw-and-save')?.shadowRoot?.querySelectorAll('.mark, .dim') ?? []
+          for (const mark of marks) {
+            const isVisible = getComputedStyle(mark).visibility === 'visible' && mark.querySelector('canvas')?.width !== 0
+            if (isVisible) seen.add(mark)
+            else if (seen.has(mark) || !mark.classList.contains('draft')) lost.push(mark.outerHTML.slice(0, 80))
+          }
+          requestAnimationFrame(watch)
+        }
+        watch()
+      })
+      await page.keyboard.press('m')
+      await page.mouse.move(100, 100)
+      await page.waitForTimeout(600)
+      await extension.stroke([[100, 100], [400, 200]])
+      await page.waitForTimeout(1000)
+      expect(await page.evaluate((): unknown => Reflect.get(globalThis, 'lost'))).toEqual([])
+      const colors = await page.locator('draw-and-save canvas').last().evaluate((canvas: HTMLCanvasElement) => {
+        const { data = [] } = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height) ?? {}
+        return [...data]
+      })
+      expect(colors.length).toBeGreaterThan(0)
+      // 幕の暗さを戻すときの端数は許す
+      const expected = [40, 160, 200, 255]
+      expect(colors.filter((value, index) => Math.abs(value - (expected[index % 4] ?? 0)) > 3)).toEqual([])
+    })
+  }
 
   test('ぼかしは引いている間から中身を隠し、離しても画面を読み直さない', async ({ extension }) => {
     const { page, worker } = extension

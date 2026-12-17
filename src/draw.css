@@ -49,9 +49,6 @@ svg.mark,
   height: 1px;
   overflow: visible;
 }
-.dim {
-  fill: rgb(0 0 0 / 0.55);
-}
 .counter {
   border-radius: 50%;
   font-family: var(--font);

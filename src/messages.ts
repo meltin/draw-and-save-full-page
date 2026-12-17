@@ -33,8 +33,20 @@ export type Geometry = { innerWidth: number; devicePixelRatio: number; clip: Rec
 /** 1 回の撮影の位置（CSS px）。 */
 export type Step = { offset: number; overlayTop: number | null; atEnd: boolean; progress: number }
 
-/** 画面全体を、左上から 1 辺 cell（CSS px）のマスに分けた色がほしい。 */
-export type MosaicRequest = { cell: number; innerWidth: number; columns: number; rows: number }
+/** 描いたもののうち、画面に色が付いている所。matrix は path からビューポートへの変換。 */
+export type Ink = { path: string; matrix: DOMMatrix2DInit; width: number; isFilled: boolean }
+/** スポットライトの外を暗くしている幕。clip（ビューポートの座標）の中だけが見えている。 */
+export type Dim = { path: string; matrix: DOMMatrix2DInit; clip: Rect }
+
+/** 画面全体を、左上から 1 辺 cell（CSS px）のマスに分けた色がほしい。inks と dims は、なかったことにして求める。 */
+export type MosaicRequest = {
+  cell: number
+  innerWidth: number
+  columns: number
+  rows: number
+  inks: Ink[]
+  dims: Dim[]
+}
 
 export type BackgroundMessage =
   | { to: 'background'; type: 'start'; format: Format; tab: { id: number; windowId: number; title: string } }
