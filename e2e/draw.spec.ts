@@ -1,5 +1,5 @@
 import { expect, test } from './extension.ts'
-import { bands, BLUE, decodePdf, decodePng, expectStripes, pixel, RED, redSvg, stripes } from './pixels.ts'
+import { bands, BLUE, decodePdf, decodePng, expectStripes, GREEN, pixel, RED, redSvg, STRIPE, stripeColor, stripes } from './pixels.ts'
 
 const INK = [255, 59, 48]
 const HIGHLIGHT = [255, 235, 153] // 白の上の #FFCC00、不透明度 0.4
@@ -196,6 +196,316 @@ test.describe('直す', () => {
   })
 })
 
+/** スポットライトの外で暗くなった、帯のページの y 行目の色。 */
+const dimmedStripe = (y: number) => stripeColor(Math.floor(y / STRIPE)).map((value) => value * 0.45)
+
+test.describe('選択', () => {
+  test('動かす、伸ばす、色を変える、消すができ、ひとつずつ取り消せる', async ({ extension }) => {
+    const { page } = extension
+    const ink = page.locator('draw-and-save .mark path').first()
+    const box = async () => {
+      const { x = 0, y = 0, width = 0, height = 0 } = (await ink.boundingBox()) ?? {}
+      return [x, y, width, height].map(Math.round)
+    }
+    await extension.open(white(1500))
+    await extension.startDrawing()
+    await page.keyboard.press('r')
+    await extension.stroke([[100, 100], [300, 200]])
+    expect(await box()).toEqual([98, 98, 204, 104])
+
+    await page.keyboard.press('v')
+    await extension.stroke([[200, 100], [250, 150]])
+    expect(await box()).toEqual([148, 148, 204, 104])
+    // 右下のつまみ
+    await extension.stroke([[350, 250], [450, 350]])
+    expect(await box()).toEqual([148, 148, 304, 204])
+    await page.getByRole('button', { name: await extension.message('color_blue') }).click()
+    await expect(ink).toHaveAttribute('stroke', '#007AFF')
+    await page.keyboard.press('Delete')
+    await expect(page.locator('draw-and-save .mark')).toHaveCount(0)
+
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(ink).toHaveAttribute('stroke', '#007AFF')
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(ink).toHaveAttribute('stroke', '#FF3B30')
+    await page.keyboard.press('ControlOrMeta+z')
+    expect(await box()).toEqual([148, 148, 204, 104])
+    await page.keyboard.press('ControlOrMeta+z')
+    expect(await box()).toEqual([98, 98, 204, 104])
+
+    // 選んだものの色は、次に描くものに引き継がない
+    await page.keyboard.press('p')
+    await extension.stroke([[100, 400], [200, 400]])
+    expect(bands(decode(await extension.capture('png')), 150, INK)).toEqual([[98, 102], [198, 202], [398, 402]])
+  })
+
+  test('選択の道具のまま撮っても、枠は写らず、後から入った広告で続きがずれない', async ({ extension }) => {
+    const { page } = extension
+    // 2 枚目へ進むと、撮り終えた所に高さ 200px の広告が入る
+    await extension.open(`<style>body{overflow-anchor:none}</style><div id="ad"></div>${stripes(4000)}
+      <script>addEventListener('scroll',()=>{if(scrollY>300)ad.style.height='200px'})</script>`)
+    await extension.startDrawing()
+    const height = await page.evaluate(() => innerHeight)
+    // 続きの位置を探す、画面の下端に重ねる
+    await page.keyboard.press('s')
+    await extension.stroke([[0, height - 60], [930, height - 1]])
+    await page.keyboard.press('v')
+    await page.mouse.click(500, height - 30)
+    await expect(page.locator('draw-and-save .selection')).toBeVisible()
+    const image = decode(await extension.capture('png'))
+    expect(image.height).toBe(4000)
+    const accent = [10, 105, 245]
+    expect(bands(image, 500, accent)).toEqual([])
+    // 暗くなった帯も、元の並びのまま続いている
+    const wrong = Array.from({ length: 3000 }, (_, index) => 1000 + index).filter((y) =>
+      pixel(image, 500, y).some((value, channel) => Math.abs(value - (dimmedStripe(y)[channel] ?? 0)) > 2),
+    )
+    expect(wrong.slice(0, 3)).toEqual([])
+  })
+
+  test('文字と番号も、動かして大きさを変えられる', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(700))
+    await extension.startDrawing()
+    await page.keyboard.press('t')
+    await page.mouse.click(300, 200)
+    await page.keyboard.type('Hello')
+    await page.keyboard.press('Escape')
+    const text = page.locator('draw-and-save .text')
+    const before = await text.boundingBox()
+    await page.keyboard.press('v')
+    await extension.stroke([[320, 200], [420, 260]])
+    const moved = await text.boundingBox()
+    expect(moved?.x).toBeCloseTo((before?.x ?? 0) + 100, 0)
+    expect(moved?.y).toBeCloseTo((before?.y ?? 0) + 60, 0)
+    await page.getByRole('button', { name: await extension.message('textSize', '5') }).click()
+    expect((await text.boundingBox())?.height).toBeGreaterThan((before?.height ?? 0) * 2)
+  })
+})
+
+test.describe('番号、スポットライト、ぼかし', () => {
+  test('番号は、残っているものの続きから振る', async ({ extension }) => {
+    const { page } = extension
+    const counters = page.locator('draw-and-save .counter')
+    await extension.open(white(700))
+    await extension.startDrawing()
+    await page.keyboard.press('n')
+    for (const x of [100, 200, 300]) await page.mouse.click(x, 100)
+    await expect(counters).toHaveText(['1', '2', '3'])
+    await page.keyboard.press('ControlOrMeta+z')
+    await page.mouse.click(400, 100)
+    await expect(counters).toHaveText(['1', '2', '3'])
+    await page.getByRole('button', { name: await extension.message('clear') }).click()
+    await page.mouse.click(100, 100)
+    await expect(counters).toHaveText(['1'])
+  })
+
+  test('スポットライトは、ページの端から端まで外側だけを一様に暗くする', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(white(4000))
+    await extension.startDrawing()
+    await page.keyboard.press('s')
+    await page.mouse.move(100, 500)
+    await page.mouse.down()
+    await page.mouse.wheel(0, 500)
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(500)
+    await page.mouse.move(600, 400)
+    await page.mouse.up()
+    const image = decode(await extension.capture('png'))
+    expect(image).toMatchObject({ width: 1000, height: 4000 })
+    const dark = [115, 115, 115]
+    expect(bands(image, 50, dark)).toEqual([[0, 4000]])
+    expect(bands(image, 300, dark)).toEqual([[0, 500], [900, 4000]])
+    expect(bands(image, 300, [255, 255, 255])).toEqual([[500, 900]])
+  })
+
+  test('内側のスクロール領域でも、枠と中身が同じ暗さになる', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>html,body{height:100%;margin:0}body{display:grid;grid:50px 1fr/200px 1fr}main{overflow:auto}</style>
+      <header style="grid-column:1/3"></header><nav></nav><main><div style="height:3000px"></div></main>`)
+    await extension.startDrawing()
+    await page.keyboard.press('s')
+    // 枠の側から引き始めても、中身のほうに付く
+    await extension.stroke([[150, 300], [600, 400]])
+    const image = decode(await extension.capture('png'))
+    const dark = [115, 115, 115]
+    expect(bands(image, 100, dark)).toEqual([[0, image.height]])
+    expect(bands(image, 800, dark)).toEqual([[0, image.height]])
+    expect(bands(image, 400, [255, 255, 255])).toEqual([[300, 400]])
+  })
+
+  for (const scale of [1, 1.5]) {
+    test.describe(`倍率 ${scale}`, () => {
+      test.use({ scale })
+      test('ぼかしは、つなぎ目をまたいでもマスごとの 1 色だけになり、元の文字が残らない', async ({ extension }) => {
+        const { page } = extension
+        const text = '<p style="margin:0;white-space:nowrap;overflow:hidden">taro-8361 hunter2 090-1234-5678 secret@example.com</p>'
+        await extension.open(`<style>body{margin:0;font:16px/24px sans-serif}</style>${text.repeat(100)}`)
+        await extension.startDrawing()
+        const height = await page.evaluate(() => innerHeight)
+        await page.evaluate((y) => scrollTo(0, y), height / 2)
+        await page.keyboard.press('m')
+        // 最初の画面と 2 枚目のつなぎ目が、真ん中あたりに来る
+        await extension.stroke([[0, 200], [320, 520]])
+        const canvas = page.locator('draw-and-save canvas')
+        await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.width)).toBe(20)
+
+        const image = decode(await extension.capture('png'))
+        const top = Math.round(height / 2 + 200)
+        const colors = new Set<string>()
+        for (let row = 0; row < 20; row++) {
+          for (let column = 0; column < 20; column++) {
+            // 境目のにじみを避けて、マスの内側を見る
+            const inside = [2, 5, 8, 11, 14].flatMap((dy) =>
+              [2, 5, 8, 11, 14].map((dx) =>
+                pixel(image, Math.floor((column * 16 + dx) * scale), Math.floor((top + row * 16 + dy) * scale)).join(),
+              ),
+            )
+            expect(new Set(inside).size).toBe(1)
+            colors.add(inside[0] ?? '')
+          }
+        }
+        // 灰色で隠しただけでなく、下の色が入っている
+        expect(colors.size).toBeGreaterThan(5)
+      })
+    })
+  }
+
+  test('スクロールした先で固定ヘッダーをぼかしても、保存した画像のヘッダーが隠れる', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>body{margin:0}header{position:fixed;inset:0 0 auto;height:60px;background:#0f0}
+      i{position:absolute;left:100px;top:20px;width:200px;height:20px;background:repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)}</style>
+      <header><i></i></header>${stripes(3000)}`)
+    await extension.startDrawing()
+    await page.evaluate(() => scrollTo(0, 1500))
+    await page.keyboard.press('m')
+    await extension.stroke([[90, 10], [310, 50]])
+    const canvas = page.locator('draw-and-save canvas')
+    await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.width)).toBe(14)
+    // スクロールしても、ヘッダーと一緒に画面にとどまる
+    await page.evaluate(() => scrollTo(0, 700))
+    await expect.poll(async () => (await canvas.boundingBox())?.y).toBeCloseTo(10, 0)
+    const image = decode(await extension.capture('png'))
+    for (const x of [200, 201, 202, 203]) expect([...bands(image, x, RED), ...bands(image, x, BLUE)]).toEqual([])
+    expect(pixel(image, 50, 30)).toEqual(GREEN)
+    expectStripes(image, { x: 200, from: 60 })
+  })
+
+  for (const [name, left, right] of [
+    ['貼りついた列に大きくかかる', 10, 240],
+    ['貼りついた列に端だけかかる', 170, 600],
+  ] as const) {
+    test(`${name}ぼかしは、列とページのどちらの中身も隠したまま保存される`, async ({ extension }) => {
+      const { page } = extension
+      const secret = 'repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)'
+      await extension.open(`<style>body{margin:0;display:flex;align-items:flex-start;height:4000px}i{position:absolute;width:100%;height:40px;background:${secret}}</style>
+        <nav style="position:sticky;top:0;width:200px;height:400px;background:#fff"><i style="top:100px"></i></nav>
+        <main style="position:relative;flex:1;height:4000px"><i style="top:1600px"></i></main>`)
+      await extension.startDrawing()
+      await page.evaluate(() => scrollTo(0, 1500))
+      await page.keyboard.press('m')
+      await extension.stroke([[left, 95], [right, 145]])
+      const image = decode(await extension.capture('png'))
+      const exposed = (x: number) =>
+        [x, x + 1, x + 2, x + 3].flatMap((column) => [...bands(image, column, RED), ...bands(image, column, BLUE)])
+      // 列は先頭の画面に、ページの中身は元の位置に写る
+      expect(exposed(left + 4)).toEqual([])
+      expect(exposed(190)).toEqual([])
+      expect(exposed(210)).toEqual([])
+      expect(exposed(right - 8)).toEqual([])
+      // 隠していない所は、そのまま写っている
+      expect(exposed(900)).not.toEqual([])
+
+      // ひとつのものとして消え、ひとつのものとして戻る
+      const canvases = page.locator('draw-and-save canvas')
+      await expect(canvases).toHaveCount(2)
+      await page.keyboard.press('v')
+      await page.mouse.click(190, 120)
+      await page.keyboard.press('Delete')
+      await expect(canvases).toHaveCount(0)
+      await page.keyboard.press('ControlOrMeta+z')
+      await expect(canvases).toHaveCount(2)
+    })
+  }
+
+  for (const [name, html] of [
+    ['画面いっぱいのダイアログ', `<div style="height:4000px"></div><div style="position:fixed;inset:0;z-index:9;background:#fff"><i></i></div>`],
+    [
+      '内側のスクロール領域に重ねた枠',
+      `<main style="position:absolute;inset:0;overflow:auto"><div style="height:4000px"></div></main>
+       <div style="position:absolute;inset:100px 200px auto;height:300px;background:#fff"><i></i></div>`,
+    ],
+  ] as const) {
+    test(`${name}の中のぼかしは、保存しても中身を隠している`, async ({ extension }) => {
+      const { page } = extension
+      await extension.open(`<style>body{margin:0}i{position:absolute;left:100px;top:100px;width:200px;height:40px;
+        background:repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)}</style>${html}`)
+      await extension.startDrawing()
+      await page.evaluate(() => (document.querySelector('main') ?? document.documentElement).scrollTo(0, 1000))
+      const box = await page.locator('i').boundingBox()
+      if (!box) throw new Error('no box')
+      await page.keyboard.press('m')
+      await extension.stroke([[box.x - 5, box.y - 5], [box.x + 205, box.y + 45]])
+      const image = decode(await extension.capture('png'))
+      const exposed = [0, 1, 2, 3].flatMap((x) => [...bands(image, box.x + 100 + x, RED), ...bands(image, box.x + 100 + x, BLUE)])
+      expect(exposed).toEqual([])
+    })
+  }
+
+  test('動かしたぼかしは、動かした先の色になり、上に重ねたものの色は拾わない', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>body{margin:0}p{margin:0;height:300px}</style><p style="background:#00f"></p><p style="background:#0f0"></p>`)
+    await extension.startDrawing()
+    await page.keyboard.press('r')
+    await extension.stroke([[150, 120], [250, 180]])
+    // 線の太さの分だけかかる
+    await extension.stroke([[100, 200], [300, 260]])
+    await page.keyboard.press('m')
+    await extension.stroke([[100, 100], [300, 200]])
+    const first = () =>
+      page.locator('draw-and-save canvas').evaluate((element: HTMLCanvasElement) => {
+        const { data } = element.getContext('2d')?.getImageData(0, 0, element.width, element.height) ?? {}
+        return [...new Set(Array.from({ length: (data?.length ?? 0) / 4 }, (_, i) => data?.slice(i * 4, i * 4 + 3).join()))]
+      })
+    await expect.poll(first).toEqual(['0,0,255'])
+    await page.keyboard.press('v')
+    await extension.stroke([[200, 150], [200, 450]])
+    await expect.poll(first).toEqual(['0,255,0'])
+  })
+
+  test('色を読み取り終わる前に保存しても、元の文字は写らない', async ({ extension }) => {
+    const { page } = extension
+    await extension.open(`<style>body{margin:0;background:repeating-linear-gradient(90deg,#f00 0 2px,#00f 2px 4px)}</style>
+      <div style="height:1500px"></div>`)
+    await extension.startDrawing()
+    await page.keyboard.press('m')
+    // 1 秒に 2 回までしか読み取れないので、保存を始めたときにはまだ順番を待っている
+    const tops = Array.from({ length: 12 }, (_, index) => 10 + index * 50)
+    for (const top of tops) await extension.stroke([[100, top], [300, top + 40]])
+    const image = decode(await extension.capture('png'))
+    for (const x of [200, 201, 202, 203]) {
+      const original = [...bands(image, x, RED), ...bands(image, x, BLUE)]
+      for (const top of tops) expect(original.filter(([from, to]) => from < top + 39 && to > top + 1)).toEqual([])
+    }
+  })
+
+  test('続けて引いたぼかしは、どれも下の色になる', async ({ extension }) => {
+    const { page } = extension
+    const expected = ['255,0,0', '0,255,0', '0,0,255', '255,255,0', '0,255,255']
+    await extension.open(`<style>body{margin:0}p{margin:0;height:100px}</style>
+      ${expected.map((color) => `<p style="background:rgb(${color})"></p>`).join('')}`)
+    await extension.startDrawing()
+    await page.keyboard.press('m')
+    // Chrome は 1 秒に 2 回までしか撮らせないので、3 つ目からは待たされて重なる
+    for (const y of [10, 110, 210, 310, 410]) await extension.stroke([[100, y], [300, y + 80]])
+    const colors = () =>
+      page.locator('draw-and-save canvas').evaluateAll((elements: HTMLCanvasElement[]) =>
+        elements.map((element) => element.getContext('2d')?.getImageData(0, 0, 1, 1).data.slice(0, 3).join()),
+      )
+    await expect.poll(colors, { timeout: 10_000 }).toEqual(expected)
+  })
+})
+
 test.describe('文字', () => {
   test('変換中の Esc では確定せず、ほかの場所を押すと確定する', async ({ extension }) => {
     const { page } = extension
@@ -285,7 +595,7 @@ test.describe('ページとの関係', () => {
     await page.mouse.move(500, 300)
     await page.mouse.wheel(0, 100)
     await expect
-      .poll(async () => (await page.locator('draw-and-save .viewport .mark path').boundingBox())?.y)
+      .poll(async () => (await page.locator('draw-and-save .viewport .mark path').first().boundingBox())?.y)
       .toBeCloseTo(198, 0)
 
     const image = decode(await extension.capture('png'))
@@ -296,7 +606,7 @@ test.describe('ページとの関係', () => {
     expectStripes(image, { x: 800, from: 50, origin: 50 })
   })
 
-  test('ページの 1 文字キーを奪わず、「ページを操作」の間はページに触れる', async ({ extension }) => {
+  test('ページの 1 文字キーを奪わず、選択の道具の間はページに触れる', async ({ extension }) => {
     const { page } = extension
     await extension.open(`${white(300)}<input autofocus><button onclick="this.textContent='押した'">押す</button>`)
     await page.locator('input').focus()
@@ -351,8 +661,8 @@ test.describe('ページとの関係', () => {
     if (!grip) throw new Error('not visible')
     await extension.stroke([[grip.x + 8, grip.y + 16], [-500, -500]])
     const box = await bar.boundingBox()
-    expect(box?.x).toBeCloseTo(8, 0)
-    expect(box?.y).toBeCloseTo(40, 0)
+    expect(box?.x).toBeCloseTo(12, 0)
+    expect(box?.y).toBeCloseTo(12, 0)
     await expect(page.locator('draw-and-save .mark')).toHaveCount(0)
   })
 })

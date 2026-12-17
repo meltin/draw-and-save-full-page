@@ -1,21 +1,37 @@
 export type Point = { x: number; y: number }
-export type ShapeTool = 'pen' | 'highlighter' | 'arrow' | 'rectangle'
+export type DrawTool = 'pen' | 'highlighter' | 'arrow' | 'rectangle' | 'text' | 'counter' | 'mosaic' | 'spotlight'
+
+/** 描いたもの 1 つ。色や位置を変えるときは、書き換えずに新しく作る（取り消しで戻せるように）。 */
+export type Shape = {
+  tool: DrawTool
+  /** 線は通った点すべて、囲むものは始点と終点、テキストは左上、番号は中心。 */
+  points: readonly Point[]
+  color: string
+  width: number
+  text?: string
+  number?: number
+}
 
 /** LookHere と同じ 5 段階。 */
 export const WIDTHS = [2, 4, 6, 10, 16] as const
 export const HIGHLIGHTER_SCALE = 4.5
 export const HIGHLIGHTER_OPACITY = 0.4
 export const textSize = (width: number) => 10 + width * 3
+export const counterRadius = (width: number) => Math.max(9, width * 2.2)
+/** ぼかしのマス目の大きさ。本文の文字なら、いちばん細かくても 1 マスに 1 文字ほど入る。 */
+export const mosaicCell = (width: number) => 8 + width * 2
+/** 四角で囲んで決めるもの。 */
+export const isBox = (tool: DrawTool) => tool === 'rectangle' || tool === 'mosaic' || tool === 'spotlight'
 
 const RECTANGLE_RADIUS = 4
 const format = (value: number) => String(Math.round(value * 100) / 100)
 const at = ({ x, y }: Point) => `${format(x)} ${format(y)}`
 
 /** Shift を押している間の終点。四角は縦横をそろえ、線と矢印は 15 度刻みのまっすぐな線にする。 */
-export function constrain(tool: ShapeTool, start: Point, point: Point): Point {
+export function constrain(tool: DrawTool, start: Point, point: Point): Point {
   const dx = point.x - start.x
   const dy = point.y - start.y
-  if (tool === 'rectangle') {
+  if (isBox(tool)) {
     const side = Math.max(Math.abs(dx), Math.abs(dy))
     return { x: start.x + (dx < 0 ? -side : side), y: start.y + (dy < 0 ? -side : side) }
   }
@@ -65,7 +81,7 @@ function smoothPath(points: readonly Point[]): string {
   return `M${at(first)}${curves.join('')}L${at(last)}`
 }
 
-function rectanglePath(a: Point, b: Point): string {
+export function rectanglePath(a: Point, b: Point): string {
   const left = Math.min(a.x, b.x)
   const top = Math.min(a.y, b.y)
   const width = Math.abs(b.x - a.x)
@@ -79,7 +95,7 @@ function rectanglePath(a: Point, b: Point): string {
 }
 
 /** SVG の path の d。 */
-export function shapePath(tool: ShapeTool, points: readonly Point[], width: number): string {
+export function shapePath(tool: DrawTool, points: readonly Point[], width: number): string {
   const first = points[0]
   const last = points.at(-1)
   if (!first || !last) return ''
@@ -87,5 +103,27 @@ export function shapePath(tool: ShapeTool, points: readonly Point[], width: numb
     const outline = arrowOutline(first, last, width)
     return outline.length > 0 ? `M${outline.map(at).join('L')}z` : ''
   }
-  return tool === 'rectangle' ? rectanglePath(first, last) : smoothPath(points)
+  return isBox(tool) ? rectanglePath(first, last) : smoothPath(points)
+}
+
+export function boundsOf(points: readonly Point[]): DOMRect {
+  const xs = points.map(({ x }) => x)
+  const ys = points.map(({ y }) => y)
+  const left = Math.min(...xs)
+  const top = Math.min(...ys)
+  return new DOMRect(left, top, Math.max(...xs) - left, Math.max(...ys) - top)
+}
+
+/**
+ * 角のつまみを from から to へ動かしたときの点。反対の角 anchor は動かない。
+ * keepRatio なら、つまみを anchor との対角線の上だけで動かす。
+ */
+export function stretch(points: readonly Point[], anchor: Point, from: Point, to: Point, keepRatio: boolean): Point[] {
+  const size = { x: from.x - anchor.x, y: from.y - anchor.y }
+  const next = { x: to.x - anchor.x, y: to.y - anchor.y }
+  const uniform = (next.x * size.x + next.y * size.y) / (size.x ** 2 + size.y ** 2 || 1)
+  // まっすぐな線のように幅や高さがなければ、その向きには伸ばさない
+  const scaleX = size.x === 0 ? 1 : keepRatio ? uniform : next.x / size.x
+  const scaleY = size.y === 0 ? 1 : keepRatio ? uniform : next.y / size.y
+  return points.map(({ x, y }) => ({ x: anchor.x + (x - anchor.x) * scaleX, y: anchor.y + (y - anchor.y) * scaleY }))
 }

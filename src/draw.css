@@ -37,13 +37,87 @@
   overflow: clip;
   pointer-events: none;
 }
-.mark {
+.mark,
+.dim {
   position: absolute;
   top: 0;
   left: 0;
+}
+svg.mark,
+.dim {
   width: 1px;
   height: 1px;
   overflow: visible;
+}
+.dim {
+  fill: rgb(0 0 0 / 0.55);
+}
+.counter {
+  border-radius: 50%;
+  font-family: var(--font);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  user-select: none;
+}
+/* 色が届く前も、下を見せない。角を丸めると、すき間から下が見える */
+.mosaic {
+  background: #808080;
+  image-rendering: pixelated;
+}
+.mosaic.draft {
+  background: none;
+  outline: 2px solid var(--accent);
+}
+
+/* 選択。描いたもののない所では、ページをそのまま操作できる */
+.hit {
+  stroke: transparent;
+}
+.selectable .hit {
+  pointer-events: stroke;
+  cursor: move;
+}
+.selectable .hit.inside {
+  pointer-events: all;
+}
+.selectable :is(.text, .counter, .mosaic) {
+  pointer-events: auto;
+  cursor: move;
+}
+.selection {
+  position: absolute;
+  box-sizing: border-box;
+  outline: 2px solid var(--accent);
+}
+.selection.fixed-size {
+  outline-offset: 5px;
+  border-radius: 1px;
+}
+.knob {
+  position: absolute;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  translate: -50% -50%;
+  border: 2.5px solid var(--accent);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  cursor: nwse-resize;
+  pointer-events: auto;
+}
+.knob.rising {
+  cursor: nesw-resize;
+}
+/* 見た目より少し広く掴めるようにする */
+.knob::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.fixed-size .knob {
+  display: none;
 }
 .text {
   position: absolute;
@@ -82,15 +156,12 @@ textarea.text {
 /* ツールバー */
 .dock {
   position: fixed;
-  /* 下には、ボタンの説明を出す場所を残す */
-  bottom: 40px;
-  left: 50%;
-  translate: -50% 0;
+  top: 50%;
+  right: 12px;
+  translate: 0 -50%;
   display: flex;
-  flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
-  width: max-content;
-  max-width: calc(100vw - 16px);
   color: var(--ink);
   font: 500 13px / 1 var(--font);
   user-select: none;
@@ -98,12 +169,14 @@ textarea.text {
   pointer-events: none;
   -webkit-font-smoothing: antialiased;
 }
-.dock.below {
-  flex-direction: column-reverse;
+.dock.left {
+  flex-direction: row-reverse;
 }
 .panel {
+  zoom: var(--scale, 1);
   pointer-events: auto;
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 4px;
   box-sizing: border-box;
@@ -114,12 +187,10 @@ textarea.text {
     0 8px 24px rgb(0 0 0 / 0.2);
 }
 .bar {
-  flex-wrap: wrap;
   padding: 7px;
   border-radius: 13px;
 }
 .options {
-  align-self: flex-start;
   padding: 6px;
   border-radius: 12px;
   transition:
@@ -132,16 +203,16 @@ textarea.text {
   pointer-events: none;
   visibility: hidden;
   opacity: 0;
-  translate: 0 4px;
+  translate: 4px 0;
 }
-.below .options.closed {
-  translate: 0 -4px;
+.left .options.closed {
+  translate: -4px 0;
 }
 .grip {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 32px;
+  width: 32px;
+  height: 16px;
   cursor: grab;
   opacity: 0.45;
 }
@@ -150,9 +221,10 @@ textarea.text {
   cursor: grabbing !important;
 }
 .separator {
-  width: 1px;
-  height: 20px;
-  margin: 0 4px;
+  flex: none;
+  width: 20px;
+  height: 1px;
+  margin: 4px 0;
   background: var(--line);
 }
 
@@ -160,9 +232,7 @@ button {
   all: unset;
   position: relative;
   display: grid;
-  grid-auto-flow: column;
   place-items: center;
-  gap: 6px;
   box-sizing: border-box;
   min-width: 32px;
   height: 32px;
@@ -192,9 +262,6 @@ button:disabled > svg.icon {
 button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-button.labelled {
-  padding: 0 10px 0 8px;
 }
 svg.icon {
   display: block;
@@ -241,12 +308,12 @@ button.swatch:hover {
   font-weight: 600;
 }
 
-/* 名前とキー。色の帯に重ならないように、反対側に出す */
+/* 名前とキー */
 .tip {
   position: absolute;
-  top: calc(100% + 12px);
-  left: 50%;
-  translate: -50% 0;
+  top: 50%;
+  right: calc(100% + 13px);
+  translate: 0 -50%;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -262,9 +329,9 @@ button.swatch:hover {
   pointer-events: none;
   transition: opacity 100ms;
 }
-.below .tip {
-  top: auto;
-  bottom: calc(100% + 12px);
+.left .tip {
+  right: auto;
+  left: calc(100% + 13px);
 }
 .tip kbd {
   padding: 2px 5px;

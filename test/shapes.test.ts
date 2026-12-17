@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { arrowOutline, constrain, shapePath } from '../src/shapes.ts'
+import { arrowOutline, constrain, shapePath, stretch } from '../src/shapes.ts'
 
 const origin = { x: 100, y: 100 }
 
@@ -48,5 +48,24 @@ describe('shapePath', () => {
   test('四角は、どの向きに引いても同じ形になる', () => {
     const corner = { x: 150, y: 140 }
     expect(shapePath('rectangle', [corner, origin], 4)).toBe(shapePath('rectangle', [origin, corner], 4))
+  })
+})
+
+describe('stretch', () => {
+  const box = [{ x: 0, y: 0 }, { x: 100, y: 50 }]
+  const [anchor, corner] = [{ x: 0, y: 0 }, { x: 100, y: 50 }]
+  test('反対の角を止めたまま、縦と横が別々に伸びる', () => {
+    expect(stretch(box, anchor, corner, { x: 200, y: 25 }, false)).toEqual([{ x: 0, y: 0 }, { x: 200, y: 25 }])
+  })
+  test('反対側まで引くと裏返る', () => {
+    expect(stretch(box, anchor, corner, { x: -100, y: 50 }, false)[1]).toEqual({ x: -100, y: 50 })
+  })
+  test('Shift では縦横の比が変わらない', () => {
+    const [, end] = stretch(box, anchor, corner, { x: 210, y: 80 }, true)
+    expect((end?.x ?? 0) / (end?.y ?? 1)).toBeCloseTo(2)
+  })
+  test('まっすぐな横線は、縦に引いても傾かない', () => {
+    const line = [{ x: 0, y: 10 }, { x: 100, y: 10 }]
+    expect(stretch(line, { x: 0, y: 10 }, { x: 100, y: 10 }, { x: 50, y: 90 }, false)).toEqual([{ x: 0, y: 10 }, { x: 50, y: 10 }])
   })
 })

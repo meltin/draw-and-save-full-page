@@ -1,27 +1,30 @@
 import styles from './draw.css'
-import { HOST_TAG, isRootScroller, override, pickScroller, scrollerClip, scrollRange } from './dom.ts'
+import { allElements, HOST_TAG, isRootScroller, override, pickScroller, scrollerClip, scrollRange } from './dom.ts'
 import { commit, createHistory, type History, redo, undo } from './history.ts'
-import type { BackgroundMessage } from './messages.ts'
-import {
-  constrain,
-  HIGHLIGHTER_OPACITY,
-  HIGHLIGHTER_SCALE,
-  type Point,
-  shapePath,
-  type ShapeTool,
-  textSize,
-} from './shapes.ts'
+import type { BackgroundMessage, MosaicRequest } from './messages.ts'
+import { createMark, createSvg, type MarkElement, mosaicGrid, paintMosaic, updateMark } from './render.ts'
+import { boundsOf, constrain, type DrawTool, HIGHLIGHTER_SCALE, isBox, type Point, rectanglePath, type Shape, stretch, textSize } from './shapes.ts'
 import { type Command, type Style, type Tool, Toolbar, toolForKey } from './toolbar.ts'
 
 const STYLE_KEY = 'style'
 const DEFAULT_STYLE: Style = { color: '#FF3B30', highlighter: '#FFCC00', width: 4 }
-const SVG = 'http://www.w3.org/2000/svg'
+/** 貼りついた要素からこれだけはみ出していても、その要素に描いたものとみなす。 */
+const PINNED_MARGIN = 12
+/** ページの端より十分に遠い所。 */
+const FAR = 1e6
 
 type Layer = 'page' | 'scroller'
-/** 描いた場所の下にあった要素と、そのときの位置。あとで動いたら、描いたものも一緒に動かす。 */
-type Anchor = { element: Element; origin: Point }
-type Mark = { element: HTMLElement | SVGSVGElement; layer: Layer; anchor: Anchor | null }
-type Draft = { tool: ShapeTool; layer: Layer; element: SVGSVGElement; path: SVGPathElement; width: number; points: Point[] }
+/**
+ * 描いた場所の下にあった要素と、そのときの位置。あとで動いたら、描いたものも一緒に動かす。
+ * isPinned は、固定ヘッダーのように、撮影でその要素が隠れたら一緒に隠すもの。
+ */
+type Anchor = { element: Element; origin: Point; isPinned: boolean }
+/** coverOf は、貼りついたものにまたがるぼかしの、そちら側の覆い。本体の要素を指し、本体と一緒に直したり消したりする。 */
+type Mark = { shape: Shape; element: MarkElement; layer: Layer; anchor: Anchor | null; coverOf?: MarkElement }
+
+const LAYERS = ['page', 'scroller'] as const
+/** 選択の枠の四隅。0 が左か上、1 が右か下。 */
+const CORNERS = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }] as const
 
 const createDiv = (className: string) => {
   const element = document.createElement('div')
@@ -29,26 +32,36 @@ const createDiv = (className: string) => {
   return element
 }
 
+const nextFrames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+const offsetPoints = (points: readonly Point[], { x, y }: Point) => points.map((point) => ({ x: point.x + x, y: point.y + y }))
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
+const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+/** 下にあるものを覆うもの。スクロールする中身にかかっていたら、枠ではなく中身のほうに付ける。 */
+const covers = (tool: DrawTool) => tool === 'mosaic' || tool === 'spotlight'
+
 const isEditable = (target: EventTarget | undefined) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))
 
 /** その場所で、ホイールの向きに動かせる要素。 */
 function findScrollable(x: number, y: number, deltaY: number): Element | undefined {
-  for (let element = pageElementAt(x, y); element; element = element.parentElement) {
+  for (let element = pageElementsAt(x, y)[0] ?? null; element; element = element.parentElement) {
     const canMove = deltaY < 0 ? element.scrollTop > 0 : element.scrollTop < scrollRange(element) - 1
     if (canMove && ['auto', 'scroll'].includes(getComputedStyle(element).overflowY)) return element
   }
 }
 
-const pageElementAt = (x: number, y: number): Element | null =>
-  document.elementsFromPoint(x, y).find((element) => element.localName !== HOST_TAG) ?? null
+const pageElementsAt = (x: number, y: number) =>
+  document.elementsFromPoint(x, y).filter((element) => element.localName !== HOST_TAG)
 
 class Drawing {
   readonly #host = document.createElement(HOST_TAG)
   readonly #root = this.#host.attachShadow({ mode: 'open' })
   readonly #layers = { page: createDiv('layer'), scroller: createDiv('layer') }
+  /** スポットライトの外を暗くする幕。ぼかしより上、線や文字より下に置く。 */
+  readonly #dims = { page: createSvg('svg', { class: 'dim' }), scroller: createSvg('svg', { class: 'dim' }) }
   readonly #viewport = createDiv('viewport')
   readonly #surface = createDiv('surface')
+  readonly #selection = createDiv('selection')
   readonly #toolbar = new Toolbar({
     pick: (tool) => this.#pick(tool),
     run: (command) => this.#run(command),
@@ -61,10 +74,14 @@ class Drawing {
   #tool: Tool = 'pen'
   #style = DEFAULT_STYLE
   #optionsOpen = true
-  #draft: Draft | null = null
+  /** 描いている途中のもの。 */
+  #draft: Mark | null = null
+  #selected: Mark | null = null
   #editor: { element: HTMLTextAreaElement; layer: Layer } | null = null
   #listeners: AbortController | null = null
   #showScrollbar: (() => void) | null = null
+  #isCapturing = false
+  #mosaics = Promise.resolve()
 
   constructor() {
     // 拡張を入れ直すと、前の分が動かないまま残っている
@@ -72,11 +89,27 @@ class Drawing {
     const sheet = new CSSStyleSheet()
     sheet.replaceSync(styles)
     this.#root.adoptedStyleSheets = [sheet]
+    for (const layer of LAYERS) this.#dims[layer].append(createSvg('path', { 'fill-rule': 'evenodd' }))
+    this.#selection.append(
+      ...CORNERS.map(({ x, y }) => {
+        const knob = createDiv(x === y ? 'knob' : 'knob rising')
+        Object.assign(knob.style, { left: `${x * 100}%`, top: `${y * 100}%` })
+        knob.addEventListener('pointerdown', (event) => this.#stretchSelected(event, { x, y }))
+        return knob
+      }),
+    )
     this.#viewport.append(this.#layers.scroller)
     this.#root.append(this.#layers.page, this.#viewport, this.#surface, this.#toolbar.element)
     this.#surface.addEventListener('pointerdown', (event) => this.#begin(event))
     this.#surface.addEventListener('wheel', (event) => this.#scrollThrough(event), { passive: false })
     this.#surface.addEventListener('mousedown', (event) => event.preventDefault())
+    for (const layer of [this.#layers.page, this.#layers.scroller]) {
+      layer.addEventListener('pointerdown', (event) => this.#grab(event))
+      // 掴んでいる間に、ページの文字を選択しないようにする
+      layer.addEventListener('mousedown', (event) => {
+        if (event.target !== this.#editor?.element) event.preventDefault()
+      })
+    }
     void this.#loadStyle()
   }
 
@@ -97,20 +130,29 @@ class Drawing {
     this.#listeners = new AbortController()
     const { signal } = this.#listeners
     window.addEventListener('keydown', (event) => this.#onKey(event), { capture: true, signal })
-    window.addEventListener('resize', () => this.#align(), { signal })
-    window.addEventListener('scroll', () => this.#track(), { capture: true, passive: true, signal })
+    window.addEventListener('resize', () => this.#onResize(), { signal })
+    window.addEventListener('scroll', () => this.#align(), { capture: true, passive: true, signal })
+    // 描いたものの外を押したら、選択をやめる
+    window.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (event.target !== this.#host) this.#select(null)
+      },
+      { capture: true, signal },
+    )
     this.#resize.observe(document.documentElement)
     this.#resize.observe(this.#scroller)
     if (document.body) this.#resize.observe(document.body)
     this.#optionsOpen = true
     this.#applyTool()
-    this.#align()
+    this.#onResize()
   }
 
   /** 描いたものは捨てずに隠す。もう一度開くと戻る。 */
   close(): void {
     this.#finishText()
     this.#cancelDraft()
+    this.#select(null)
     this.#listeners?.abort()
     this.#listeners = null
     this.#resize.disconnect()
@@ -127,26 +169,38 @@ class Drawing {
   beginCapture(): void {
     this.#finishText()
     this.#cancelDraft()
-    this.#surface.hidden = true
-    this.#toolbar.element.hidden = true
+    this.#select(null)
+    this.#isCapturing = true
+    // 色を読み取っている途中のぼかしは、灰色のままでも必ず隠した状態で撮る
+    this.#showMarks()
+    this.#updateInteraction()
   }
 
   /** clip は、2 枚目以降で内側のスクロール領域だけを写すときの範囲。 */
   beforeShot(clip: DOMRect | null): void {
     this.#align()
     // 枠の側に描いたものが領域にかかっていると、撮るたびに繰り返し写るので、領域の外だけを見せる
-    const origin = this.#host.getBoundingClientRect()
-    const outside = 1e5
+    const origin = this.#origin('page')
     this.#layers.page.style.clipPath = clip
-      ? `path(evenodd, "M-${outside} -${outside}H${outside}V${outside}H-${outside}z` +
-        `M${clip.left - origin.left} ${clip.top - origin.top}h${clip.width}v${clip.height}h-${clip.width}z")`
+      ? `path(evenodd, "M-${FAR} -${FAR}H${FAR}V${FAR}H-${FAR}z` +
+        `M${clip.left - origin.x} ${clip.top - origin.y}h${clip.width}v${clip.height}h-${clip.width}z")`
       : ''
   }
 
   endCapture(): void {
     this.#layers.page.style.clipPath = ''
-    this.#surface.hidden = this.#tool === 'browse'
-    this.#toolbar.element.hidden = false
+    this.#isCapturing = false
+    this.#updateInteraction()
+  }
+
+  /** 道具と、描いたものの当たり判定。撮影中はどれも切り、ページの要素だけが見えるようにする。 */
+  #updateInteraction(): void {
+    const isSelecting = this.#tool === 'select'
+    this.#surface.hidden = this.#isCapturing || isSelecting
+    this.#toolbar.element.hidden = this.#isCapturing
+    for (const layer of LAYERS) {
+      this.#layers[layer].classList.toggle('selectable', !this.#isCapturing && isSelecting)
+    }
   }
 
   async #loadStyle(): Promise<void> {
@@ -157,46 +211,168 @@ class Drawing {
 
   #render(): void {
     const { past, present, future } = this.#history
+    const selected = this.#selected?.shape
+    const target = this.#tool === 'select' ? selected?.tool : this.#optionsOpen ? this.#tool : undefined
     this.#toolbar.update({
       tool: this.#tool,
-      style: this.#style,
-      optionsOpen: this.#optionsOpen,
+      // スポットライトには、変えられるものがない
+      target: target === 'spotlight' ? undefined : target,
+      style: selected
+        ? { color: selected.color, highlighter: selected.color, width: selected.width }
+        : this.#style,
       canUndo: past.length > 0,
       canRedo: future.length > 0,
       isEmpty: present.length === 0,
     })
   }
 
-  #setHistory(history: History<readonly Mark[]>): void {
+  #setHistory(history: History<readonly Mark[]>, selected: Mark | null = null): void {
     this.#history = history
-    for (const layer of ['page', 'scroller'] as const) {
-      this.#layers[layer].replaceChildren(
-        ...history.present.filter((mark) => mark.layer === layer).map(({ element }) => element),
-      )
-    }
-    this.#align()
+    this.#selected = selected
+    this.#arrange()
     this.#render()
   }
 
-  #add(element: Mark['element'], layer: Layer, bounds: DOMRect): void {
-    const mark = { element, layer, anchor: this.#findAnchor(bounds, layer) }
-    this.#setHistory(commit(this.#history, [...this.#history.present, mark]))
+  /** 見えているもの。描いている途中のものも含む。 */
+  #visible(): readonly Mark[] {
+    return this.#draft ? [...this.#history.present, this.#draft] : this.#history.present
+  }
+
+  /** 下から、ぼかし、暗い幕、そのほか、選択の枠の順に重ねる。 */
+  #arrange(): void {
+    for (const layer of LAYERS) {
+      const marks = this.#visible().filter((mark) => mark.layer === layer)
+      const isMosaic = ({ shape }: Mark) => shape.tool === 'mosaic'
+      this.#layers[layer].replaceChildren(
+        ...marks.filter(isMosaic).map(({ element }) => element),
+        this.#dims[layer],
+        ...marks.filter((mark) => !isMosaic(mark)).map(({ element }) => element),
+        ...(this.#selected?.layer === layer ? [this.#selection] : []),
+      )
+    }
+    this.#align()
+  }
+
+  #add(shape: Shape, layer: Layer, bounds?: DOMRect): void {
+    const mark = this.#place(shape, layer, bounds)
+    const added = [mark, ...this.#coversOf(mark)]
+    this.#setHistory(commit(this.#history, [...this.#history.present, ...added]))
+    for (const each of added) this.#queueMosaic(each)
+  }
+
+  /** 選んでいるものを差し替える。元のものは、取り消しで戻せるように履歴に残る。 */
+  #replace(before: Mark, after: Mark, parts: readonly Mark[]): void {
+    const marks = this.#without(before, [after, ...parts])
+    this.#setHistory(commit(this.#history, marks), after)
+    for (const each of [after, ...parts]) this.#queueMosaic(each, before)
+  }
+
+  /** 覆いごと取り除き、代わりがあれば同じ重なりの順に入れる。 */
+  #without(mark: Mark, substitutes: readonly Mark[] = []): readonly Mark[] {
+    return this.#history.present
+      .filter(({ coverOf }) => coverOf !== mark.element)
+      .flatMap((each) => (each === mark ? substitutes : [each]))
+  }
+
+  /** 下にあるものに合わせて、付ける層と相手を決める。 */
+  #place(shape: Shape, drawnLayer: Layer, measured = boundsOf(shape.points), host?: Element): Mark {
+    const from = this.#origin(drawnLayer)
+    const bounds = new DOMRect(from.x + measured.x, from.y + measured.y, measured.width, measured.height)
+    const below = pageElementsAt(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+    const pinned = host ?? this.#pinnedAround(below[0], bounds, shape.tool === 'mosaic' ? 0 : PINNED_MARGIN)
+    // 貼りついたものにかかっているだけなら、その下のページに付ける
+    const element = pinned ?? below.find((each) => !this.#pinnedParent(each))
+    const isInside = covers(shape.tool) && !pinned && this.#isInner && overlaps(bounds, scrollerClip(this.#scroller))
+    const layer = pinned && !this.#scroller.contains(pinned) ? 'page' : isInside ? 'scroller' : drawnLayer
+    const to = this.#origin(layer)
+    const placed = { ...shape, points: offsetPoints(shape.points, { x: from.x - to.x, y: from.y - to.y }) }
+    return { shape: placed, element: createMark(placed), layer, anchor: this.#findAnchor(element, pinned !== null, layer) }
+  }
+
+  /**
+   * 画面で隠した所は、保存した画像でも隠れていなければならない。貼りついたものは撮ると別の位置に写るので、
+   * ぼかしがかかっている分を、そちらにも付ける。
+   */
+  #coversOf({ shape, element, layer, anchor }: Mark): Mark[] {
+    if (shape.tool !== 'mosaic') return []
+    const { x, y } = this.#origin(layer)
+    const { left, top, right, bottom } = boundsOf(offsetPoints(shape.points, { x, y }))
+    const onTop = pageElementsAt((left + right) / 2, (top + bottom) / 2)[0]
+    return [...allElements()].flatMap((host) => {
+      if (host.contains(this.#scroller) || anchor?.element === host || !this.#isPinned(host)) return []
+      if (!host.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return []
+      const rect = host.getBoundingClientRect()
+      // 画面いっぱいのものは、ダイアログの幕のように手前にあるときだけ。奥の飾りなら、隠すものはない
+      if (rect.width >= innerWidth && rect.height >= innerHeight && !host.contains(onTop ?? null)) return []
+      const start = { x: Math.max(left, rect.left) - x, y: Math.max(top, rect.top) - y }
+      const end = { x: Math.min(right, rect.right) - x, y: Math.min(bottom, rect.bottom) - y }
+      if (start.x >= end.x || start.y >= end.y) return []
+      const points = [start, end]
+      return [{ ...this.#place({ ...shape, points }, layer, boundsOf(points), host), coverOf: element }]
+    })
+  }
+
+  get #isInner(): boolean {
+    return !isRootScroller(this.#scroller)
+  }
+
+  /** スクロールしても動かない要素か。内側の領域がスクロールするページでは、その上に重ねたものも動かない。 */
+  #isPinned(element: Element): boolean {
+    const { position } = getComputedStyle(element)
+    return (
+      position === 'fixed' ||
+      position === 'sticky' ||
+      (position === 'absolute' && this.#isInner && !this.#scroller.contains(element))
+    )
+  }
+
+  /** その要素を画面に貼りつけている、いちばん近い親。 */
+  #pinnedParent(from: Element | undefined): Element | null {
+    for (let element = from ?? null; element; element = element.parentElement) {
+      if (element.contains(this.#scroller)) return null
+      if (this.#isPinned(element)) return element
+    }
+    return null
+  }
+
+  /** 画面に貼りついた要素の中に収まって描かれたなら、その要素。 */
+  #pinnedAround(below: Element | undefined, bounds: DOMRect, margin: number): Element | null {
+    const element = this.#pinnedParent(below)
+    if (!element) return null
+    const { left, top, right, bottom } = element.getBoundingClientRect()
+    const isWithin =
+      bounds.left >= left - margin &&
+      bounds.right <= right + margin &&
+      bounds.top >= top - margin &&
+      bounds.bottom <= bottom + margin
+    return isWithin ? element : null
+  }
+
+  #findAnchor(element: Element | undefined, isPinned: boolean, layer: Layer): Anchor | null {
+    if (!element || element.contains(document.body)) return null
+    // 内側の領域の中身は、枠の側に描いたものの手がかりにならない。逆も同じ
+    if (this.#isInner && this.#scroller.contains(element) !== (layer === 'scroller')) return null
+    const { left, top } = element.getBoundingClientRect()
+    const origin = this.#origin(layer)
+    return { element, origin: { x: left - origin.x, y: top - origin.y }, isPinned }
   }
 
   #pick(tool: Tool): void {
     this.#finishText()
+    this.#selected = null
     // 選択中のツールをもう一度押すと、色と太さの帯を出し入れする
     this.#optionsOpen = tool !== this.#tool || !this.#optionsOpen
     this.#tool = tool
+    this.#arrange()
     this.#applyTool()
   }
 
   #applyTool(): void {
     const tool = this.#tool
-    this.#surface.hidden = tool === 'browse'
+    this.#updateInteraction()
     this.#surface.classList.toggle('text-tool', tool === 'text')
     // ページの入力欄に残ったままだと、1 文字キーがそこに入ってしまう
-    if (tool !== 'browse' && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    if (tool !== 'select' && document.activeElement instanceof HTMLElement) document.activeElement.blur()
     this.#render()
   }
 
@@ -220,14 +396,37 @@ class Drawing {
   }
 
   #restyle(style: Partial<Style>): void {
+    const { color, highlighter, width } = style
+    if (this.#selected) {
+      // 選んだものだけを変える。次に描くものの色や太さには引き継がない
+      const before = this.#selected
+      const restyled = (mark: Mark): Mark => {
+        const shape = {
+          ...mark.shape,
+          color: highlighter ?? color ?? mark.shape.color,
+          width: width ?? mark.shape.width,
+        }
+        return { ...mark, shape, element: createMark(shape) }
+      }
+      const after = restyled(before)
+      const parts = this.#history.present
+        .filter(({ coverOf }) => coverOf === before.element)
+        .map((cover) => ({ ...restyled(cover), coverOf: after.element }))
+      return this.#replace(before, after, parts)
+    }
     this.#style = { ...this.#style, ...style }
     void chrome.storage.local.set({ [STYLE_KEY]: this.#style })
     this.#render()
   }
 
+  #onResize(): void {
+    this.#toolbar.fit()
+    this.#align()
+  }
+
   #onKey(event: KeyboardEvent): void {
     // 日本語の変換中の Esc や文字は、変換のもの
-    if (event.isComposing || this.#toolbar.element.hidden) return
+    if (event.isComposing || this.#isCapturing) return
     const target = event.composedPath()[0]
     const handled = target === this.#editor?.element ? this.#onEditorKey(event) : this.#onToolKey(event, target)
     if (!handled) return
@@ -253,6 +452,11 @@ class Drawing {
       else this.close()
       return true
     }
+    const selected = this.#selected
+    if (selected && (event.key === 'Delete' || event.key === 'Backspace')) {
+      this.#setHistory(commit(this.#history, this.#without(selected)))
+      return true
+    }
     // かな入力のままでも効くように、英字でなければ押した場所で見る
     const tool = event.shiftKey ? undefined : toolForKey(/^[a-z]$/i.test(event.key) ? event.key : event.code.slice(3))
     if (!tool) return false
@@ -261,7 +465,7 @@ class Drawing {
   }
 
   #layerAt({ clientX, clientY }: MouseEvent): Layer {
-    if (isRootScroller(this.#scroller)) return 'page'
+    if (!this.#isInner) return 'page'
     const { left, right, top, bottom } = scrollerClip(this.#scroller)
     return clientX >= left && clientX < right && clientY >= top && clientY < bottom ? 'scroller' : 'page'
   }
@@ -283,92 +487,99 @@ class Drawing {
     if (this.#editor) return this.#finishText()
     this.#optionsOpen = false
     this.#render()
-    if (this.#tool === 'text') return this.#startText(event)
-    if (this.#tool === 'browse') return
-    this.#draft = this.#createDraft(this.#tool, this.#layerAt(event), event)
-    this.#follow(event)
-  }
-
-  #createDraft(tool: ShapeTool, layer: Layer, event: PointerEvent): Draft {
-    const isHighlighter = tool === 'highlighter'
-    const color = isHighlighter ? this.#style.highlighter : this.#style.color
-    const width = this.#style.width * (isHighlighter ? HIGHLIGHTER_SCALE : 1)
-    const element = document.createElementNS(SVG, 'svg')
-    const path = document.createElementNS(SVG, 'path')
-    const isFilled = tool === 'arrow'
-    const attributes = {
-      fill: isFilled ? color : 'none',
-      stroke: color,
-      'stroke-width': String(isFilled ? 1 : width),
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      opacity: String(isHighlighter ? HIGHLIGHTER_OPACITY : 1),
+    const tool = this.#tool
+    if (tool === 'select') return
+    if (tool === 'text') return this.#startText(event)
+    const layer = this.#layerAt(event)
+    const { color, highlighter, width } = this.#style
+    const shape: Shape = {
+      tool,
+      points: [this.#toLayer(event, layer)],
+      color: tool === 'highlighter' ? highlighter : color,
+      width,
+      // いまある番号の続きから振る。全消去すると 1 に戻る
+      ...(tool === 'counter' && {
+        number: Math.max(0, ...this.#history.present.map((mark) => mark.shape.number ?? 0)) + 1,
+      }),
     }
-    for (const [name, value] of Object.entries(attributes)) path.setAttribute(name, value)
-    element.setAttribute('class', 'mark')
-    element.append(path)
-    this.#layers[layer].append(element)
-    return { tool, layer, element, path, width, points: [this.#toLayer(event, layer)] }
+    const element = createMark(shape)
+    element.classList.add('draft')
+    this.#draft = { shape, element, layer, anchor: null }
+    this.#arrange()
+    this.#follow(
+      this.#surface,
+      event,
+      (next) => this.#extend(next),
+      () => this.#finishDraft(),
+      () => this.#cancelDraft(),
+    )
   }
 
-  #follow({ pointerId }: PointerEvent): void {
+  /** 押してから離すまでを追う。 */
+  #follow(
+    element: Element,
+    { pointerId }: PointerEvent,
+    onMove: (event: PointerEvent) => void,
+    onEnd: () => void,
+    onCancel: () => void,
+  ): void {
     const controller = new AbortController()
-    const { signal } = controller
-    this.#surface.setPointerCapture(pointerId)
-    this.#surface.addEventListener('pointermove', (event) => this.#extend(event), { signal })
-    this.#surface.addEventListener(
-      'pointerup',
-      (event) => {
-        controller.abort()
-        this.#extend(event)
-        this.#finishDraft()
-      },
-      { signal },
-    )
-    this.#surface.addEventListener(
-      'pointercancel',
-      () => {
-        controller.abort()
-        this.#cancelDraft()
-      },
-      { signal },
-    )
+    const listen = (type: 'pointermove' | 'pointerup' | 'pointercancel', listener: (event: PointerEvent) => void) =>
+      element.addEventListener(
+        type,
+        (event) => {
+          if (event instanceof PointerEvent) listener(event)
+        },
+        { signal: controller.signal },
+      )
+    element.setPointerCapture(pointerId)
+    listen('pointermove', onMove)
+    listen('pointerup', (event) => {
+      controller.abort()
+      onMove(event)
+      onEnd()
+    })
+    listen('pointercancel', () => {
+      controller.abort()
+      onCancel()
+    })
   }
 
   #extend(event: PointerEvent): void {
     const draft = this.#draft
-    const start = draft?.points[0]
+    const start = draft?.shape.points[0]
     if (!draft || !start) return
-    const { tool, layer } = draft
+    const { layer, shape } = draft
+    const { tool } = shape
     const latest = this.#toLayer(event, layer)
-    if (event.shiftKey) draft.points = [start, constrain(tool, start, latest)]
-    else if (tool === 'arrow' || tool === 'rectangle') draft.points = [start, latest]
-    else {
+    const nextPoints = (): readonly Point[] => {
+      if (tool === 'counter') return [latest]
+      if (event.shiftKey) return [start, constrain(tool, start, latest)]
+      if (tool === 'arrow' || isBox(tool)) return [start, latest]
       // http のページには getCoalescedEvents がない
       const passed = (event.getCoalescedEvents?.() ?? []).map((each) => this.#toLayer(each, layer))
-      draft.points = [...draft.points, ...(passed.length > 0 ? passed : [latest])]
+      return [...shape.points, ...(passed.length > 0 ? passed : [latest])]
     }
-    draft.path.setAttribute('d', shapePath(tool, draft.points, draft.width))
+    this.#draft = { ...draft, shape: { ...shape, points: nextPoints() } }
+    updateMark(draft.element, this.#draft.shape)
+    this.#updateDims()
   }
 
   #finishDraft(): void {
     const draft = this.#draft
     if (!draft) return
-    this.#draft = null
-    const xs = draft.points.map(({ x }) => x)
-    const ys = draft.points.map(({ y }) => y)
-    const left = Math.min(...xs)
-    const top = Math.min(...ys)
-    const bounds = new DOMRect(left, top, Math.max(...xs) - left, Math.max(...ys) - top)
+    this.#cancelDraft()
+    const { tool, points } = draft.shape
+    const { width, height } = boundsOf(points)
     // 押しただけの矢印や四角は、見えないものが残るだけなので捨てる
-    const isDot = Math.max(bounds.width, bounds.height) < 3
-    if (isDot && (draft.tool === 'arrow' || draft.tool === 'rectangle')) draft.element.remove()
-    else this.#add(draft.element, draft.layer, bounds)
+    if ((tool === 'arrow' || isBox(tool)) && Math.max(width, height) < 3) return
+    this.#add(draft.shape, draft.layer)
   }
 
   #cancelDraft(): void {
-    this.#draft?.element.remove()
+    if (!this.#draft) return
     this.#draft = null
+    this.#arrange()
   }
 
   #startText(event: PointerEvent): void {
@@ -393,44 +604,198 @@ class Drawing {
     if (!this.#editor) return
     const { element: editor, layer } = this.#editor
     this.#editor = null
-    const bounds = editor.getBoundingClientRect()
+    const { left, top, width, height } = editor.getBoundingClientRect()
     const origin = this.#origin(layer)
+    const point = { x: Number.parseFloat(editor.style.left), y: Number.parseFloat(editor.style.top) }
     editor.remove()
     if (editor.value.trim() === '') return
-    const element = createDiv('text')
-    element.textContent = editor.value
-    element.style.cssText = editor.style.cssText
-    this.#add(element, layer, new DOMRect(bounds.left - origin.x, bounds.top - origin.y, bounds.width, bounds.height))
+    const { color, width: thickness } = this.#style
+    const shape: Shape = { tool: 'text', points: [point], color, width: thickness, text: editor.value }
+    this.#add(shape, layer, new DOMRect(left - origin.x, top - origin.y, width, height))
   }
 
-  #findAnchor(bounds: DOMRect, layer: Layer): Anchor | null {
-    const origin = this.#origin(layer)
-    const x = origin.x + bounds.left + bounds.width / 2
-    const y = origin.y + bounds.top + bounds.height / 2
-    const element = pageElementAt(x, y)
-    if (!element || element.contains(document.body)) return null
-    // 内側の領域の中身は、枠の側に描いたものの手がかりにならない。逆も同じ
-    if (!isRootScroller(this.#scroller) && this.#scroller.contains(element) !== (layer === 'scroller')) return null
-    // 画面に貼りついたものの上に描いたときは、ページの位置に置いたままにする
-    for (let parent: Element | null = element; parent && parent !== this.#scroller; parent = parent.parentElement) {
-      if (['fixed', 'sticky'].includes(getComputedStyle(parent).position)) return null
+  #select(mark: Mark | null): void {
+    if (mark === this.#selected) return
+    this.#selected = mark
+    this.#arrange()
+    this.#render()
+  }
+
+  /** いまの見た目の範囲（層の座標）。つまみで伸び縮みさせるものは、点を囲む四角。 */
+  #boundsOf({ shape, element }: Mark): DOMRect {
+    if (element instanceof SVGSVGElement || shape.tool === 'mosaic') return boundsOf(shape.points)
+    return new DOMRect(element.offsetLeft, element.offsetTop, element.offsetWidth, element.offsetHeight)
+  }
+
+  /** 描いたものを掴んで動かす。 */
+  #grab(event: PointerEvent): void {
+    const target = event.target
+    if (event.button !== 0 || !(target instanceof Node) || this.#selection.contains(target)) return
+    const { present } = this.#history
+    const grabbed = present.findLast(({ element }) => element.contains(target))
+    const mark = present.find(({ element }) => element === grabbed?.coverOf) ?? grabbed
+    if (!mark || this.#tool !== 'select') return
+    this.#select(mark)
+    const start = this.#toLayer(event, mark.layer)
+    this.#edit(event, mark, (points, next) => {
+      const { x, y } = this.#toLayer(next, mark.layer)
+      return offsetPoints(points, { x: x - start.x, y: y - start.y })
+    })
+  }
+
+  /** 選んだものを、四隅のつまみで伸び縮みさせる。 */
+  #stretchSelected(event: PointerEvent, corner: Point): void {
+    const mark = this.#selected
+    if (event.button !== 0 || !mark) return
+    const start = this.#toLayer(event, mark.layer)
+    this.#edit(event, mark, (points, next) => {
+      const { left, top, width, height } = boundsOf(points)
+      const from = { x: left + width * corner.x, y: top + height * corner.y }
+      const anchor = { x: left + width * (1 - corner.x), y: top + height * (1 - corner.y) }
+      const { x, y } = this.#toLayer(next, mark.layer)
+      return stretch(points, anchor, from, { x: from.x + x - start.x, y: from.y + y - start.y }, next.shiftKey)
+    })
+  }
+
+  /** 掴んでいる間は見た目だけを変え、離したときに新しいものと差し替える。 */
+  #edit(event: PointerEvent, mark: Mark, change: (points: readonly Point[], event: PointerEvent) => Point[]): void {
+    const points = offsetPoints(mark.shape.points, this.#drift(mark))
+    const start = { x: event.clientX, y: event.clientY }
+    const preview = { mark: { ...mark, anchor: null, shape: { ...mark.shape, points } }, isMoved: false }
+    const finish = () => {
+      const moved = preview.isMoved ? this.#place(preview.mark.shape, mark.layer, this.#boundsOf(preview.mark)) : null
+      // 元のものは履歴に残るので、見た目を戻しておく
+      updateMark(mark.element, mark.shape)
+      if (moved) this.#replace(mark, moved, this.#coversOf(moved))
+      else this.#arrange()
     }
-    const { left, top } = element.getBoundingClientRect()
-    return { element, origin: { x: left - origin.x, y: top - origin.y } }
+    this.#follow(
+      this.#selection,
+      event,
+      (next) => {
+        // 押しただけで少しぶれても、動かしたことにしない
+        preview.isMoved ||= distance(start, { x: next.clientX, y: next.clientY }) >= 3
+        if (!preview.isMoved) return
+        preview.mark = { ...preview.mark, shape: { ...mark.shape, points: change(points, next) } }
+        mark.element.style.translate = ''
+        updateMark(mark.element, preview.mark.shape)
+        this.#showSelection(preview.mark)
+        this.#updateDims(mark, preview.mark)
+      },
+      finish,
+      () => {
+        preview.isMoved = false
+        finish()
+      },
+    )
+  }
+
+  #showSelection(mark: Mark): void {
+    const { x, y, width, height } = this.#boundsOf(mark)
+    const drift = this.#drift(mark)
+    Object.assign(this.#selection.style, {
+      left: `${x + drift.x}px`,
+      top: `${y + drift.y}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+    })
+    // 文字と番号の大きさは帯で変える。点 1 つだけの線は、伸ばしようがない
+    const canStretch = mark.shape.points.length > 1 && Math.max(width, height) > 0
+    this.#selection.classList.toggle('fixed-size', !canStretch)
+  }
+
+  /** 下にあるものが描いたときから動いた分。 */
+  #drift({ anchor, layer }: Mark): Point {
+    const rect = anchor?.element.getBoundingClientRect()
+    // 消えたり隠れたりした要素は、位置の手がかりにならない
+    if (!anchor || !rect || (rect.width === 0 && rect.height === 0)) return { x: 0, y: 0 }
+    const origin = this.#origin(layer)
+    const drift = { x: rect.left - origin.x - anchor.origin.x, y: rect.top - origin.y - anchor.origin.y }
+    return Math.hypot(drift.x, drift.y) < 0.5 ? { x: 0, y: 0 } : drift
   }
 
   /** 画像が遅れて入るなどでページの中身が動いたら、描いたものも付いていかせる。 */
   #align(): void {
     this.#track()
-    for (const { element, layer, anchor } of this.#history.present) {
-      const rect = anchor?.element.getBoundingClientRect()
-      // 消えたり隠れたりした要素は、位置の手がかりにならない
-      if (!anchor || !rect || (rect.width === 0 && rect.height === 0)) continue
-      const origin = this.#origin(layer)
-      const dx = rect.left - origin.x - anchor.origin.x
-      const dy = rect.top - origin.y - anchor.origin.y
-      element.style.translate = Math.hypot(dx, dy) < 0.5 ? '' : `${dx}px ${dy}px`
+    for (const mark of this.#history.present) {
+      const { element, anchor } = mark
+      const { x, y } = this.#drift(mark)
+      element.style.translate = x === 0 && y === 0 ? '' : `${x}px ${y}px`
+      if (this.#isCapturing && anchor?.isPinned) {
+        element.style.visibility = anchor.element.checkVisibility({ opacityProperty: true }) ? '' : 'hidden'
+      }
     }
+    if (this.#selected) this.#showSelection(this.#selected)
+    this.#updateDims()
+  }
+
+  /** スポットライトの外を暗くする。before があれば、その代わりに after の位置を使う。 */
+  #updateDims(before?: Mark, after?: Mark): void {
+    const spots = this.#visible()
+      .filter(({ shape }) => shape.tool === 'spotlight')
+      .map((mark) => (mark === before && after ? after : mark))
+    const holes = (layer: Layer) =>
+      spots
+        .filter((spot) => spot.layer === layer)
+        .map((spot) => {
+          const [start, end] = offsetPoints(spot.shape.points, this.#drift(spot))
+          return start && end ? rectanglePath(start, end) : ''
+        })
+        .join('')
+    // 内側のスクロール領域は中の層が暗くするので、枠の層からは抜いておく。重ねると二重に暗くなる
+    const clip = this.#isInner ? scrollerClip(this.#scroller) : new DOMRect()
+    const { x, y } = this.#origin('page')
+    const inner = `M${clip.x - x} ${clip.y - y}h${clip.width}v${clip.height}h${-clip.width}z`
+    const everywhere = `M${-FAR} ${-FAR}H${FAR}V${FAR}H${-FAR}z`
+    for (const layer of LAYERS) {
+      const path = layer === 'page' ? everywhere + inner + holes(layer) : everywhere + holes(layer)
+      this.#dims[layer].firstElementChild?.setAttribute('d', spots.length > 0 ? path : '')
+    }
+  }
+
+  /** 読み取りが重なると、隠しているはずのものが見えてしまうので、ひとつずつ順に行う。 */
+  #queueMosaic(mark: Mark, before?: Mark): void {
+    this.#mosaics = this.#mosaics.then(() => this.#fillMosaic(mark, before))
+  }
+
+  /** ぼかしに、その下にあるものの色を入れる。届くまでは、前の色か灰色で隠しておく。 */
+  async #fillMosaic(mark: Mark, before?: Mark): Promise<void> {
+    const canvas = mark.element
+    // 撮影中に消すと、下にあるものが写ってしまう
+    if (!(canvas instanceof HTMLCanvasElement) || this.#isCapturing) return
+    const { columns, rows } = mosaicGrid(mark.shape)
+    if (before?.element instanceof HTMLCanvasElement) {
+      canvas.width = before.element.width
+      canvas.height = before.element.height
+      canvas.getContext('2d')?.drawImage(before.element, 0, 0)
+    }
+    // 自分と、上に重なっているものの色を読み取らないように、その間だけ消す
+    const area = canvas.getBoundingClientRect()
+    const above = this.#history.present
+      .filter(({ element, shape }) => {
+        const { x, y, width, height } = (element.firstElementChild ?? element).getBoundingClientRect()
+        // SVG の範囲は線の太さを含まないので、いちばん太く描かれる場合の分だけ広げる
+        const reach = (shape.width * HIGHLIGHTER_SCALE) / 2
+        return overlaps(new DOMRect(x - reach, y - reach, width + reach * 2, height + reach * 2), area)
+      })
+      .map(({ element }) => element)
+    const hidden = [canvas, ...above, this.#selection, ...Object.values(this.#dims)]
+    for (const { style } of hidden) style.visibility = 'hidden'
+    await nextFrames()
+    // 撮影が始まっていれば、もう見せてある
+    if (this.#isCapturing) return
+    if (!canvas.isConnected) return this.#showMarks()
+    const { x, y, width, height } = canvas.getBoundingClientRect()
+    const request: MosaicRequest = { area: { x, y, width, height }, innerWidth, columns, rows }
+    const message: BackgroundMessage = { to: 'background', type: 'mosaic', request }
+    const colors = await chrome.runtime.sendMessage<BackgroundMessage, number[] | null>(message).catch(() => null)
+    if (colors) paintMosaic(canvas, columns, rows, colors)
+    if (!this.#isCapturing) this.#showMarks()
+  }
+
+  #showMarks(): void {
+    const marks = [...this.#history.present.map(({ element }) => element), this.#selection, ...Object.values(this.#dims)]
+    for (const { style } of marks) style.visibility = ''
   }
 
   /** 内側のスクロール領域に描いたものを、その領域の動きに合わせる。 */

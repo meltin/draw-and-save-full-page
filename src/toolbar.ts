@@ -1,19 +1,22 @@
 import arrowIcon from 'lucide-static/icons/move-up-right.svg'
-import browseIcon from 'lucide-static/icons/mouse-pointer-2.svg'
 import clearIcon from 'lucide-static/icons/trash-2.svg'
 import closeIcon from 'lucide-static/icons/x.svg'
-import gripIcon from 'lucide-static/icons/grip-vertical.svg'
+import gripIcon from 'lucide-static/icons/grip-horizontal.svg'
 import highlighterIcon from 'lucide-static/icons/highlighter.svg'
+import mosaicIcon from 'lucide-static/icons/grid-3x3.svg'
 import penIcon from 'lucide-static/icons/pencil.svg'
 import rectangleIcon from 'lucide-static/icons/square.svg'
 import redoIcon from 'lucide-static/icons/redo-2.svg'
 import saveIcon from 'lucide-static/icons/download.svg'
+import selectIcon from 'lucide-static/icons/mouse-pointer-2.svg'
+import spotlightIcon from 'lucide-static/icons/focus.svg'
 import textIcon from 'lucide-static/icons/type.svg'
 import undoIcon from 'lucide-static/icons/undo-2.svg'
+import counterIcon from './counter.svg'
 import { createIcon } from './icon.ts'
-import { type ShapeTool, WIDTHS } from './shapes.ts'
+import { type DrawTool, WIDTHS } from './shapes.ts'
 
-export type Tool = 'browse' | ShapeTool | 'text'
+export type Tool = 'select' | DrawTool
 export type Command = 'undo' | 'redo' | 'clear' | 'save' | 'close'
 
 /** 次に描くものの見た目。蛍光ペンの色だけは別に持つ。 */
@@ -21,8 +24,9 @@ export type Style = { color: string; highlighter: string; width: number }
 
 export type ToolbarState = {
   tool: Tool
+  /** 帯で色と太さを変える相手。なければ帯を出さない。 */
+  target: DrawTool | undefined
   style: Style
-  optionsOpen: boolean
   canUndo: boolean
   canRedo: boolean
   isEmpty: boolean
@@ -36,12 +40,15 @@ type Handlers = {
 
 const isMac = navigator.platform.startsWith('Mac')
 const TOOLS: { tool: Tool; icon: string; key: string }[] = [
-  { tool: 'browse', icon: browseIcon, key: 'V' },
+  { tool: 'select', icon: selectIcon, key: 'V' },
   { tool: 'pen', icon: penIcon, key: 'P' },
   { tool: 'highlighter', icon: highlighterIcon, key: 'H' },
   { tool: 'arrow', icon: arrowIcon, key: 'A' },
   { tool: 'rectangle', icon: rectangleIcon, key: 'R' },
   { tool: 'text', icon: textIcon, key: 'T' },
+  { tool: 'counter', icon: counterIcon, key: 'N' },
+  { tool: 'mosaic', icon: mosaicIcon, key: 'M' },
+  { tool: 'spotlight', icon: spotlightIcon, key: 'S' },
 ]
 export const toolForKey = (key: string) => TOOLS.find((tool) => tool.key === key.toUpperCase())?.tool
 
@@ -55,8 +62,8 @@ const COLORS = [
 ]
 const DOT_SIZES = [4, 7, 10, 14, 18]
 const LETTER_SIZES = [10, 13, 16, 19, 22]
-/** 画面の端からあける幅。縦は、ボタンの説明が入る分。 */
-const EDGE = { x: 8, y: 40 }
+/** 画面の端からあける幅。 */
+const EDGE = 12
 
 const text = (key: string, ...values: string[]) => chrome.i18n.getMessage(key, values)
 
@@ -69,19 +76,17 @@ function createElement(tag: string, className: string, ...children: (Node | stri
 
 const createSeparator = () => createElement('span', 'separator')
 
-type ButtonOptions = { label: string; key?: string; content: (Node | string)[]; className?: string; tip?: boolean }
+type ButtonOptions = { label: string; key?: string; content: (Node | string)[]; className?: string }
 
-function createButton({ label, key, content, className = '', tip = true }: ButtonOptions, onClick: () => void) {
+function createButton({ label, key, content, className = '' }: ButtonOptions, onClick: () => void) {
   const button = document.createElement('button')
   button.type = 'button'
   button.className = className
   button.ariaLabel = label
   button.append(...content)
-  if (tip) {
-    const bubble = createElement('span', 'tip', label, ...(key ? [createElement('kbd', '', key)] : []))
-    bubble.ariaHidden = 'true'
-    button.append(bubble)
-  }
+  const tip = createElement('span', 'tip', label, ...(key ? [createElement('kbd', '', key)] : []))
+  tip.ariaHidden = 'true'
+  button.append(tip)
   button.addEventListener('click', onClick)
   return button
 }
@@ -95,6 +100,7 @@ export class Toolbar {
   readonly #redo: HTMLButtonElement
   readonly #clear: HTMLButtonElement
   readonly #handlers: Handlers
+  #scale = 1
 
   constructor(handlers: Handlers) {
     this.#handlers = handlers
@@ -109,26 +115,23 @@ export class Toolbar {
     this.#undo = command('undo', undoIcon, isMac ? '⌘Z' : 'Ctrl+Z')
     this.#redo = command('redo', redoIcon, isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z')
     this.#clear = command('clear', clearIcon)
-    const save = createButton(
-      { label: text('save'), content: [createIcon(saveIcon), text('save')], className: 'labelled', tip: false },
-      () => handlers.run('save'),
-    )
-    const [browse, ...drawing] = this.#tools.values()
-    if (!browse) throw new Error('no tools')
+    const buttons = [...this.#tools.values()]
     const grip = createElement('span', 'grip', createIcon(gripIcon))
     this.#bar.role = 'toolbar'
     this.#bar.ariaLabel = text('toolbar')
     this.#bar.append(
       grip,
-      browse,
+      ...buttons.slice(0, 1),
       createSeparator(),
-      ...drawing,
+      ...buttons.slice(1, 6),
+      createSeparator(),
+      ...buttons.slice(6),
       createSeparator(),
       this.#undo,
       this.#redo,
       this.#clear,
       createSeparator(),
-      save,
+      command('save', saveIcon),
       command('close', closeIcon, 'Esc'),
     )
     this.element.append(this.#options, this.#bar)
@@ -144,16 +147,17 @@ export class Toolbar {
     this.#undo.disabled = !state.canUndo
     this.#redo.disabled = !state.canRedo
     this.#clear.disabled = state.isEmpty
-    const isOpen = state.optionsOpen && state.tool !== 'browse'
-    if (isOpen) this.#renderOptions(state)
-    this.#options.classList.toggle('closed', !isOpen)
+    const { tool, target, style } = state
+    if (target) this.#renderOptions(tool, target, style)
+    this.#options.classList.toggle('closed', !target)
   }
 
-  #renderOptions({ tool, style }: ToolbarState): void {
-    const key = tool === 'highlighter' ? 'highlighter' : 'color'
-    const isText = tool === 'text'
+  #renderOptions(tool: Tool, target: DrawTool, style: Style): void {
+    const key = target === 'highlighter' ? 'highlighter' : 'color'
+    const isText = target === 'text'
+    const widthLabel = isText ? 'textSize' : target === 'counter' ? 'size' : target === 'mosaic' ? 'strength' : 'width'
     const colors = COLORS.map(({ color, name }) => {
-      const button = createButton({ label: text(`color_${name}`), content: [], className: 'swatch', tip: false }, () =>
+      const button = createButton({ label: text(`color_${name}`), content: [], className: 'swatch' }, () =>
         this.#handlers.restyle({ [key]: color }),
       )
       button.style.setProperty('--color', color)
@@ -163,41 +167,51 @@ export class Toolbar {
     const widths = WIDTHS.map((width, index) => {
       const sample = createElement('span', isText ? 'letter' : 'dot', isText ? 'A' : '')
       sample.style.setProperty('--size', `${(isText ? LETTER_SIZES : DOT_SIZES)[index]}px`)
-      const label = text(isText ? 'textSize' : 'width', String(index + 1))
-      const button = createButton({ label, content: [sample], tip: false }, () => this.#handlers.restyle({ width }))
+      const label = text(widthLabel, String(index + 1))
+      const button = createButton({ label, content: [sample] }, () => this.#handlers.restyle({ width }))
       button.ariaPressed = String(style.width === width)
       return button
     })
-    this.#options.replaceChildren(...colors, createSeparator(), ...widths)
+    // ぼかしに色はない
+    this.#options.replaceChildren(...(target === 'mosaic' ? [] : [...colors, createSeparator()]), ...widths)
     this.#options.role = 'group'
     this.#options.ariaLabel = text('options')
     this.#alignOptions(tool)
   }
 
+  /** 画面が低くてもすべてのボタンが見えるように、入りきらない分だけ縮める。 */
+  fit(): void {
+    const natural = this.#bar.getBoundingClientRect().height / this.#scale
+    this.#scale = Math.min((innerHeight - EDGE * 2) / natural, 1)
+    this.element.style.setProperty('--scale', String(this.#scale))
+  }
+
   /** 帯を、選んだツールのボタンの位置から始める。ツールバーからはみ出すなら、終わりにそろえる。 */
   #alignOptions(tool: Tool): void {
-    const start = (this.#tools.get(tool)?.offsetLeft ?? 0) - 6
-    const limit = this.#bar.offsetWidth - this.#options.offsetWidth
-    this.#options.style.marginLeft = `${Math.max(Math.min(start, limit), 0)}px`
+    const bar = this.#bar.getBoundingClientRect()
+    const button = this.#tools.get(tool)?.getBoundingClientRect()
+    const limit = bar.height - this.#options.getBoundingClientRect().height
+    const start = (button?.top ?? bar.top) - bar.top - 6
+    this.#options.style.marginTop = `${Math.max(Math.min(start, limit), 0) / this.#scale}px`
   }
 
   #drag(start: PointerEvent): void {
-    const { left, top, width, height } = this.element.getBoundingClientRect()
+    const { left, top, width, height } = this.#bar.getBoundingClientRect()
     const controller = new AbortController()
     const { signal } = controller
     this.element.setPointerCapture(start.pointerId)
     this.element.classList.add('dragging')
     const move = ({ clientX, clientY }: PointerEvent) => {
-      const x = Math.min(Math.max(left + clientX - start.clientX, EDGE.x), innerWidth - width - EDGE.x)
-      const y = Math.min(Math.max(top + clientY - start.clientY, EDGE.y), innerHeight - height - EDGE.y)
+      const x = Math.min(Math.max(left + clientX - start.clientX, EDGE), innerWidth - width - EDGE)
+      const y = Math.min(Math.max(top + clientY - start.clientY, EDGE), innerHeight - height - EDGE)
       // 帯と説明は、広く空いているほうへ出す
-      const below = y + height / 2 < innerHeight / 2
-      this.element.classList.toggle('below', below)
-      // 近いほうの辺から測り、ウィンドウの大きさが変わっても画面の外に出ないようにする
+      const isLeft = x + width / 2 < innerWidth / 2
+      this.element.classList.toggle('left', isLeft)
+      // 近いほうの端から測り、ウィンドウの大きさが変わっても画面の外に出ないようにする
       Object.assign(this.element.style, {
-        left: `${((x + width / 2) / innerWidth) * 100}%`,
-        top: below ? `${y}px` : 'auto',
-        bottom: below ? 'auto' : `${innerHeight - y - height}px`,
+        left: isLeft ? `${x}px` : 'auto',
+        right: isLeft ? 'auto' : `${innerWidth - x - width}px`,
+        top: `${((y + height / 2) / innerHeight) * 100}%`,
       })
     }
     const end = () => {
