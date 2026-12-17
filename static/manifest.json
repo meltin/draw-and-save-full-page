@@ -5,8 +5,14 @@
   "description": "__MSG_description__",
   "version": "0.1.0",
   "default_locale": "en",
-  "minimum_chrome_version": "123",
-  "permissions": ["activeTab", "scripting", "offscreen"],
+  "minimum_chrome_version": "127",
+  "permissions": ["activeTab", "scripting", "offscreen", "storage"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html" }
+  "action": { "default_popup": "popup.html" },
+  "commands": {
+    "toggle-drawing": {
+      "suggested_key": { "default": "Alt+Shift+D" },
+      "description": "__MSG_toggleDrawing__"
+    }
+  }
 }

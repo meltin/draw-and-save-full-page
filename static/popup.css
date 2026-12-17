@@ -1,39 +1,153 @@
 :root {
   color-scheme: light dark;
-  font: 13px/1.5 system-ui, sans-serif;
+  --surface: light-dark(#ffffff, #28282c);
+  --ink: light-dark(#1d1d20, #f3f3f5);
+  --muted: light-dark(#5c5c63, #b4b4bc);
+  --line: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.18));
+  --hover: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.1));
+  --accent: #0a69f5;
+  --danger: light-dark(#b3261e, #ffb4ab);
+  --done: light-dark(#177a36, #7fdc98);
 }
 body {
-  width: 220px;
+  box-sizing: border-box;
+  width: 264px;
   margin: 0;
-  padding: 14px;
+  padding: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  /* Chrome が拡張のページの body に 75% を当てるので、:root では効かない */
+  font: 13px / 1.5 system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
 }
 [hidden] {
   display: none !important;
 }
 h1 {
-  margin: 0 0 10px;
+  margin: 18px 2px 8px;
   font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
 }
-#start {
+button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  transition: background-color 100ms;
+}
+button:hover {
+  background: var(--hover);
+}
+button:active {
+  background: var(--line);
+}
+button:disabled {
+  opacity: 0.4;
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.primary {
+  justify-content: flex-start;
+  height: 40px;
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+.primary:hover {
+  background: color-mix(in oklab, var(--accent), black 8%);
+}
+.primary:active {
+  background: color-mix(in oklab, var(--accent), black 16%);
+}
+kbd {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 0.2);
+  font: inherit;
+  font-size: 12px;
+}
+.formats {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-button {
-  width: 100%;
-  padding: 7px 0;
-  font: inherit;
+svg.icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
 }
 progress {
+  appearance: none;
+  display: block;
   width: 100%;
-  margin-bottom: 8px;
+  height: 6px;
+  margin: 6px 0 14px;
+  border: 0;
+}
+progress::-webkit-progress-bar {
+  border-radius: 3px;
+  background: var(--line);
+}
+progress::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--accent);
+  transition: inline-size 300ms ease-out;
+}
+/* 保存中は割合が出ないので、動いていることだけを見せる */
+progress:indeterminate {
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 0 / 40% 100% no-repeat var(--line);
+  animation: slide 1.1s linear infinite;
+}
+progress:indeterminate::-webkit-progress-bar {
+  background: none;
+}
+@keyframes slide {
+  from {
+    background-position-x: -70%;
+  }
+  to {
+    background-position-x: 170%;
+  }
 }
 #note {
-  margin: 10px 0 0;
+  display: flex;
+  gap: 7px;
+  margin: 12px 2px 2px;
+  color: var(--muted);
+  line-height: 1.45;
+  text-wrap: pretty;
 }
 #note:empty {
   display: none;
 }
+#note svg.icon {
+  margin-top: 1px;
+}
+#note.done {
+  color: var(--done);
+}
 #note.failed {
-  color: light-dark(#b3261e, #f2b8b5);
+  color: var(--danger);
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

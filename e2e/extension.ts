@@ -37,8 +37,8 @@ class Popup {
     return (await reply).result?.result?.value
   }
 
-  click = (id: 'png' | 'pdf' | 'stop') => this.evaluate(`document.querySelector('#${id}').click()`)
-  note = () => this.evaluate(`document.querySelector('#note').textContent`)
+  click = (id: 'draw' | 'png' | 'pdf' | 'stop') => this.evaluate(`document.querySelector('#${id}').click()`)
+  note = () => this.evaluate(`document.querySelector('#note').textContent.trim()`)
 }
 
 export class Extension {
@@ -75,11 +75,17 @@ export class Extension {
     const tab = tabs.targetInfos.find(({ url }) => url === this.page.url())
     if (!tab) throw new Error('tab not found')
     await this.#browser.send('Extensions.triggerAction', { id, targetId: tab.targetId })
-    const popupUrl = `chrome-extension://${id}/popup.html`
-    const findPopup = async () =>
-      (await this.#browser.send('Target.getTargets')).targetInfos.find(({ url }) => url === popupUrl)?.targetId ?? ''
-    await expect.poll(findPopup).not.toBe('')
-    const { sessionId } = await this.#browser.send('Target.attachToTarget', { targetId: await findPopup() })
+    return this.attachPopup()
+  }
+
+  async popupTarget(): Promise<string> {
+    const { targetInfos } = await this.#browser.send('Target.getTargets')
+    return targetInfos.find(({ url }) => url.endsWith('/popup.html'))?.targetId ?? ''
+  }
+
+  async attachPopup(): Promise<Popup> {
+    await expect.poll(() => this.popupTarget()).not.toBe('')
+    const { sessionId } = await this.#browser.send('Target.attachToTarget', { targetId: await this.popupTarget() })
     const popup = new Popup(this.#browser, sessionId)
     await expect.poll(() => popup.evaluate('document.readyState')).toBe('complete')
     return popup
@@ -108,6 +114,25 @@ export class Extension {
     expect(expected).not.toBe('')
     await expect.poll(() => popup.note(), { timeout: 20_000 }).toBe(expected)
     expect(this.#completed).toEqual([])
+  }
+
+  /** popup から描き始める。popup は自分で閉じる。 */
+  async startDrawing(): Promise<void> {
+    const popup = await this.openPopup()
+    // 押すと popup が閉じて返事が来ないので、待たずに押す
+    await popup.evaluate(`setTimeout(() => document.querySelector('#draw').click())`)
+    await this.page.locator('draw-and-save .bar').waitFor()
+    await expect.poll(() => this.popupTarget()).toBe('')
+  }
+
+  /** 画面の座標で、点を順に通る線を引く。 */
+  async stroke(points: readonly [number, number][]): Promise<void> {
+    const { mouse } = this.page
+    for (const [index, [x, y]] of points.entries()) {
+      await mouse.move(x, y, { steps: index === 0 ? 1 : 5 })
+      if (index === 0) await mouse.down()
+    }
+    await mouse.up()
   }
 
   /** popup はタブを切り替えると閉じるので、開き直したときに出る内容を確かめる。 */

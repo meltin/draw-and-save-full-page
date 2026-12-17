@@ -125,9 +125,20 @@ async function start(tab: Tab, format: Format): Promise<void> {
 function handle(message: BackgroundMessage): Status {
   if (message.type === 'start') void start(message.tab, message.format)
   if (message.type === 'stop') stopRequested = true
+  if (message.type === 'openPopup') chrome.action.openPopup().catch(console.error)
   return status
 }
 
 chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse: (status: Status) => void) => {
   if (message.to === 'background') sendResponse(handle(message))
+})
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command !== 'toggle-drawing' || tab?.id === undefined) return
+  const target = { tabId: tab.id }
+  // Chrome が許さないページでは何も起きない
+  chrome.scripting
+    .executeScript({ target, files: ['draw.js'] })
+    .then(() => chrome.scripting.executeScript({ target, func: () => globalThis.drawing?.toggle() }))
+    .catch(console.error)
 })

@@ -6,13 +6,18 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <h1 data-i18n="heading"></h1>
-    <div id="start">
-      <button id="png">PNG</button>
-      <button id="pdf">PDF</button>
+    <main id="start">
+      <button id="draw" class="primary"><span data-i18n="draw"></span><kbd hidden></kbd></button>
+      <h1 data-i18n="heading"></h1>
+      <div class="formats">
+        <button id="png">PNG</button>
+        <button id="pdf">PDF</button>
+      </div>
+    </main>
+    <div id="busy" hidden>
+      <progress aria-labelledby="note"></progress>
+      <button id="stop" data-i18n="stop"></button>
     </div>
-    <progress hidden aria-labelledby="note"></progress>
-    <button id="stop" data-i18n="stop" hidden></button>
     <p id="note" role="status"></p>
     <script src="popup.js"></script>
   </body>

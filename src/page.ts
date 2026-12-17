@@ -1,3 +1,4 @@
+import { allElements, override, pickScroller, scrollerClip, scrollRange } from './dom.ts'
 import type { Geometry, Step } from './messages.ts'
 
 /** 描画が変わらなくなったとみなすまでの時間。撮影は 1 秒 2 回までなので、待っても全体は遅くならない。 */
@@ -19,70 +20,12 @@ const nextPaint = () =>
     sleep(1_000),
   ])
 
-function override(element: HTMLElement | SVGElement, styles: Record<string, string>): () => void {
-  const { style } = element
-  const original = element.getAttribute('style')
-  const previous = Object.keys(styles).map((name) => ({
-    name,
-    value: style.getPropertyValue(name),
-    priority: style.getPropertyPriority(name),
-  }))
-  for (const [name, value] of Object.entries(styles)) style.setProperty(name, value, 'important')
-  const overridden = element.getAttribute('style')
-  return () => {
-    if (element.getAttribute('style') === overridden) {
-      if (original === null) element.removeAttribute('style')
-      else element.setAttribute('style', original)
-      return
-    }
-    // 撮影中にページ側も style を変えていたら、こちらが変えた分だけを戻す
-    for (const { name, value, priority } of previous) style.setProperty(name, value, priority)
-    if (original === null && style.length === 0) element.removeAttribute('style')
-  }
-}
-
-function* allElements(root: Document | ShadowRoot = document): Generator<HTMLElement | SVGElement> {
-  for (const element of root.querySelectorAll('*')) {
-    if (element instanceof SVGElement) yield element
-    if (!(element instanceof HTMLElement)) continue
-    yield element
-    const shadow = chrome.dom.openOrClosedShadowRoot(element)
-    if (shadow) yield* allElements(shadow)
-  }
-}
-
 const offsetInParent = (element: Element) =>
   element.getBoundingClientRect().top - (element.parentElement?.getBoundingClientRect().top ?? 0)
 
-const scrollRange = (element: Element) => element.scrollHeight - element.clientHeight
-
-/** ページ自体か、ページ自体がほとんど動かないなら、画面の主役になっている内側のスクロール領域。 */
-function pickScroller(): Element {
-  const root = document.scrollingElement ?? document.documentElement
-  if (scrollRange(root) >= innerHeight / 2) return root
-  // html が visible のとき、body の overflow はビューポートのものになり、body 自身は動かない
-  const bodyScrolls = getComputedStyle(document.documentElement).overflowY !== 'visible'
-  const candidates = [...allElements()]
-    .filter(
-      (element) =>
-        element !== document.documentElement &&
-        (element !== document.body || bodyScrolls) &&
-        scrollRange(element) > Math.max(scrollRange(root), element.clientHeight * 0.1) &&
-        ['auto', 'scroll'].includes(getComputedStyle(element).overflowY),
-    )
-    .map((element) => {
-      const rect = element.getBoundingClientRect()
-      const width = Math.min(rect.right, innerWidth) - Math.max(rect.left, 0)
-      const height = Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0)
-      return { element, area: Math.max(width, 0) * Math.max(height, 0) }
-    })
-    .toSorted((a, b) => b.area - a.area)
-  const best = candidates[0]
-  return best && best.area >= innerWidth * innerHeight * 0.3 ? best.element : root
-}
-
 class PageCapture {
-  readonly #scroller = pickScroller()
+  // 描いた線と同じ領域を動かさないと、線だけが取り残される
+  readonly #scroller = globalThis.drawing?.scroller ?? pickScroller()
   readonly #isRoot = this.#scroller === document.scrollingElement
   readonly #pinned = new Map<HTMLElement | SVGElement, Pinned>()
   /** 先頭の画面で、入れ物の端に当たって止まっていた sticky と、その入れ物の中での位置。 */
@@ -107,6 +50,8 @@ class PageCapture {
       window.scrollTo(windowPosition)
     })
     this.#blockUserScroll()
+    globalThis.drawing?.beginCapture()
+    this.#undo.push(() => globalThis.drawing?.endCapture())
     if (this.#scroller instanceof HTMLElement) {
       this.#undo.push(override(this.#scroller, { 'scrollbar-width': 'none', 'scroll-snap-type': 'none' }))
       if (!this.#isRoot) this.#scroller.scrollIntoView({ block: 'nearest', behavior: 'instant' })
@@ -114,7 +59,7 @@ class PageCapture {
     this.#moveTo(0)
     await this.#settle()
     this.#size = { width: innerWidth, height: innerHeight }
-    this.#clip = this.#measureClip()
+    this.#clip = scrollerClip(this.#scroller)
     await this.#present()
     return {
       innerWidth,
@@ -180,6 +125,7 @@ class PageCapture {
     const atEnd = scrollTop >= scrollHeight - clientHeight - 1 || (!isFirst && !moved)
     const shift = isFirst ? 0 : this.#seamShift()
     const overlayTop = this.#showPinned(isFirst, atEnd)
+    globalThis.drawing?.beforeShot(isFirst || this.#isRoot ? null : this.#clip)
     // 出し分けで始まった transition の途中を撮らない
     this.#freezeAnimations()
     this.#step = {
@@ -194,16 +140,6 @@ class PageCapture {
 
   #moveTo(top: number): void {
     this.#scroller.scrollTo({ top, behavior: 'instant' })
-  }
-
-  #measureClip(): DOMRect {
-    if (this.#isRoot) return new DOMRect(0, 0, innerWidth, innerHeight)
-    const { left, top } = this.#scroller.getBoundingClientRect()
-    const x = Math.max(left + this.#scroller.clientLeft, 0)
-    const y = Math.max(top + this.#scroller.clientTop, 0)
-    const right = Math.min(left + this.#scroller.clientLeft + this.#scroller.clientWidth, innerWidth)
-    const bottom = Math.min(top + this.#scroller.clientTop + this.#scroller.clientHeight, innerHeight)
-    return new DOMRect(x, y, right - x, bottom - y)
   }
 
   #blockUserScroll(): void {
@@ -314,7 +250,7 @@ class PageCapture {
       // 祖先に transform などがあると、fixed でもページと一緒に動く
       if (element instanceof HTMLElement && element.offsetParent) return false
     } else if (position === 'absolute' && !this.#isRoot) {
-      const clip = this.#measureClip()
+      const clip = scrollerClip(this.#scroller)
       const overlaps =
         rect.bottom > clip.top && rect.top < clip.bottom && rect.right > clip.left && rect.left < clip.right
       if (this.#scroller.contains(element) || !overlaps) return false

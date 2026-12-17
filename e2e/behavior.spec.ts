@@ -1,24 +1,6 @@
 import { expect, test } from './extension.ts'
-import { decodePng, expectStripes, type Image, pixel, stripes } from './pixels.ts'
+import { bands, BLUE, decodePng, expectStripes, GREEN, RED, redSvg, stripes } from './pixels.ts'
 
-const RED = [255, 0, 0]
-const GREEN = [0, 255, 0]
-const BLUE = [0, 0, 255]
-
-/** 列 x で、その色が続く範囲をすべて返す。 */
-function bands(image: Image, x: number, color: number[]): [number, number][] {
-  const found: [number, number][] = []
-  for (let y = 0; y < image.height; y++) {
-    if (pixel(image, x, y).join() !== color.join()) continue
-    const last = found.at(-1)
-    if (last && last[1] === y) last[1] = y + 1
-    else found.push([y, y + 1])
-  }
-  return found
-}
-
-const redSvg =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" fill="#f00"/></svg>'
 const snapshot = () => ({ html: document.documentElement.outerHTML, scrollY })
 const animationStates = () => document.getAnimations().map(({ playState }) => playState)
 

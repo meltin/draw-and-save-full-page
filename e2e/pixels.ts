@@ -74,3 +74,23 @@ export function expectStripes(image: Image, options: StripeOptions = {}): void {
     .filter(({ actual, expected }) => actual !== expected)
   expect({ count: wrong.length, first: wrong[0] }).toEqual({ count: 0, first: undefined })
 }
+
+export const RED = [255, 0, 0]
+export const GREEN = [0, 255, 0]
+export const BLUE = [0, 0, 255]
+
+/** 列 x で、その色が続く範囲をすべて返す。 */
+export function bands(image: Image, x: number, color: number[]): [number, number][] {
+  const found: [number, number][] = []
+  for (let y = 0; y < image.height; y++) {
+    if (pixel(image, x, y).join() !== color.join()) continue
+    const last = found.at(-1)
+    if (last && last[1] === y) last[1] = y + 1
+    else found.push([y, y + 1])
+  }
+  return found
+}
+
+/** 幅 600px、高さ 300px の赤い画像。 */
+export const redSvg =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" fill="#f00"/></svg>'

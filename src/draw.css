@@ -1,0 +1,299 @@
+/* 入れる先のページの文字の大きさに引きずられないよう、rem は使わない */
+:host {
+  all: initial !important;
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  z-index: 2147483647 !important;
+  color-scheme: light dark !important;
+
+  --surface: light-dark(#ffffff, #28282c);
+  --ink: light-dark(#1d1d20, #f3f3f5);
+  --line: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.18));
+  --hover: light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.12));
+  --accent: #0a69f5;
+  --font: system-ui, sans-serif;
+}
+:host([hidden]),
+[hidden] {
+  display: none !important;
+}
+
+/* 描いたもの */
+.layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  /* 描いたものが、ページのスクロールできる範囲を広げないようにする */
+  contain: layout;
+  pointer-events: none;
+}
+.viewport {
+  position: fixed;
+  overflow: clip;
+  pointer-events: none;
+}
+.mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+}
+.text {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 600 22px / 1.3 var(--font);
+  white-space: pre;
+}
+textarea.text {
+  display: block;
+  box-sizing: content-box;
+  min-width: 0.6em;
+  overflow: hidden;
+  resize: none;
+  field-sizing: content;
+  border-radius: 1px;
+  outline: 2px solid var(--accent);
+  outline-offset: 5px;
+  caret-color: currentColor;
+  pointer-events: auto;
+}
+
+.surface {
+  position: fixed;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.surface.text-tool {
+  cursor: text;
+}
+
+/* ツールバー */
+.dock {
+  position: fixed;
+  /* 下には、ボタンの説明を出す場所を残す */
+  bottom: 40px;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  color: var(--ink);
+  font: 500 13px / 1 var(--font);
+  user-select: none;
+  /* 帯を隠している間、その場所にも描けるようにする */
+  pointer-events: none;
+  -webkit-font-smoothing: antialiased;
+}
+.dock.below {
+  flex-direction: column-reverse;
+}
+.panel {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  border: 0.5px solid var(--line);
+  background: var(--surface);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.12),
+    0 8px 24px rgb(0 0 0 / 0.2);
+}
+.bar {
+  flex-wrap: wrap;
+  padding: 7px;
+  border-radius: 13px;
+}
+.options {
+  align-self: flex-start;
+  padding: 6px;
+  border-radius: 12px;
+  transition:
+    opacity 140ms ease-out,
+    translate 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 140ms;
+}
+.options.closed {
+  /* 消える途中でも、その場所に描けるようにする */
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  translate: 0 4px;
+}
+.below .options.closed {
+  translate: 0 -4px;
+}
+.grip {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 32px;
+  cursor: grab;
+  opacity: 0.45;
+}
+.dragging,
+.dragging * {
+  cursor: grabbing !important;
+}
+.separator {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--line);
+}
+
+button {
+  all: unset;
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  place-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  cursor: default;
+}
+.options button {
+  min-width: 30px;
+  height: 30px;
+}
+button:hover {
+  background: var(--hover);
+}
+button:active {
+  background: var(--line);
+}
+button[aria-pressed='true'] {
+  background: var(--accent);
+  color: #fff;
+}
+button:disabled {
+  background: none;
+}
+button:disabled > svg.icon {
+  opacity: 0.32;
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+button.labelled {
+  padding: 0 10px 0 8px;
+}
+svg.icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.9;
+}
+.grip svg.icon {
+  width: 14px;
+  height: 14px;
+}
+
+button.swatch,
+button.swatch:hover {
+  background: none;
+}
+.swatch::before {
+  content: '';
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color);
+  box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.18), rgb(255 255 255 / 0.22));
+  transition: scale 120ms ease-out;
+}
+.swatch:hover::before {
+  scale: 1.12;
+}
+.swatch[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+}
+.dot {
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: currentColor;
+}
+.letter {
+  font-size: var(--size);
+  font-weight: 600;
+}
+
+/* 名前とキー。色の帯に重ならないように、反対側に出す */
+.tip {
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #1a1a1c;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  color: #fff;
+  font: 500 12px / 1 var(--font);
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms;
+}
+.below .tip {
+  top: auto;
+  bottom: calc(100% + 12px);
+}
+.tip kbd {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.18);
+  font: inherit;
+}
+button:hover > .tip,
+button:focus-visible > .tip {
+  z-index: 1;
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 350ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0s !important;
+  }
+}
+@media (forced-colors: active) {
+  .panel {
+    border: 1px solid CanvasText;
+  }
+  button[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+  }
+  .swatch::before,
+  .dot {
+    forced-color-adjust: none;
+  }
+}

@@ -22,6 +22,7 @@ export type BackgroundMessage =
   | { to: 'background'; type: 'start'; format: Format; tab: { id: number; windowId: number; title: string } }
   | { to: 'background'; type: 'stop' }
   | { to: 'background'; type: 'status' }
+  | { to: 'background'; type: 'openPopup' }
 
 export type OffscreenMessage =
   | { to: 'offscreen'; type: 'shot'; dataUrl: string; offset: number; overlayTop: number | null }
