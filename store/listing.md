@@ -98,7 +98,7 @@ Used to inject the extension's own bundled scripts into the active tab: draw.js 
 **offscreen**
 
 ```
-Used to stitch the screenshots on a canvas and to create the PNG or PDF file as a Blob, which a service worker cannot do.
+Used to turn the stitched screenshots into a PNG or PDF Blob and save it through a blob URL (URL.createObjectURL), which is not available in a service worker. The offscreen document closes itself about a minute after saving.
 ```
 
 **storage**
