@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b93ff" />
+      <stop offset="1" stop-color="#0a69f5" />
+    </linearGradient>
+    <clipPath id="frame"><rect x="4" y="4" width="120" height="120" rx="28" /></clipPath>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#ground)" />
+  <!-- 下まで続くページ -->
+  <g clip-path="url(#frame)">
+    <rect x="30" y="22" width="68" height="130" rx="9" fill="#fff" />
+    <g stroke="#c3cbd8" stroke-width="7" stroke-linecap="round">
+      <path d="M43 36h30M49 69h28M43 101h42M43 117h42" />
+    </g>
+  </g>
+  <!-- 手描きの丸 -->
+  <path d="M94 57C80 45 39 48 33 67c-5 18 26 25 48 20 19-4 29-19 17-30-7-7-19-10-32-9" fill="none" stroke="#ff3b30" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

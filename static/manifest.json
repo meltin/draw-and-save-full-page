@@ -5,10 +5,11 @@
   "description": "__MSG_description__",
   "version": "0.1.0",
   "default_locale": "en",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "minimum_chrome_version": "127",
   "permissions": ["activeTab", "scripting", "offscreen", "storage"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html" },
+  "action": { "default_popup": "popup.html", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } },
   "commands": {
     "toggle-drawing": {
       "suggested_key": { "default": "Alt+Shift+D" },
