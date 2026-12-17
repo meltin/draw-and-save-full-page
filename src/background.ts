@@ -1,4 +1,15 @@
-import type { BackgroundMessage, ErrorKey, Format, Message, OffscreenMessage, PopupMessage, Status, Step } from './messages.ts'
+import type {
+  BackgroundMessage,
+  ErrorKey,
+  Format,
+  Message,
+  MosaicRequest,
+  OffscreenMessage,
+  PopupMessage,
+  Status,
+  Step,
+} from './messages.ts'
+import { averageCells } from './mosaic.ts'
 
 /** captureVisibleTab は 1 秒に 2 回まで。 */
 const SHOT_INTERVAL_MS = 510
@@ -129,9 +140,35 @@ function handle(message: BackgroundMessage): Status {
   return status
 }
 
-chrome.runtime.onMessage.addListener((message: Message, _sender, sendResponse: (status: Status) => void) => {
-  if (message.to === 'background') sendResponse(handle(message))
-})
+/** いま見えている画面から、マスごとの平均の色を求める。ページには色だけを返し、元の画像は渡さない。 */
+async function readMosaic(tab: chrome.tabs.Tab | undefined, request: MosaicRequest): Promise<number[] | null> {
+  if (tab?.id === undefined || status.phase === 'capturing') return null
+  const dataUrl = await createShooter({ id: tab.id, windowId: tab.windowId, title: '' })()
+  const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob())
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+  if (!context) return null
+  context.drawImage(bitmap, 0, 0)
+  const scale = bitmap.width / request.innerWidth
+  const { x, y, width, height } = request.area
+  const area = { x: x * scale, y: y * scale, width: width * scale, height: height * scale }
+  return averageCells(context.getImageData(0, 0, bitmap.width, bitmap.height), area, request.columns, request.rows)
+}
+
+chrome.runtime.onMessage.addListener(
+  (message: Message, sender, sendResponse: (result: Status | number[] | null) => void) => {
+    if (message.to !== 'background') return
+    if (message.type !== 'mosaic') {
+      sendResponse(handle(message))
+      return
+    }
+    readMosaic(sender.tab, message.request).then(sendResponse, (error) => {
+      console.error(error)
+      sendResponse(null)
+    })
+    // あとから返事をする
+    return true
+  },
+)
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== 'toggle-drawing' || tab?.id === undefined) return
