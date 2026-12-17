@@ -8,6 +8,6 @@ await build({
   bundle: true,
   // executeScript で入れるファイルは ES module にできないので、すべて IIFE にそろえる
   format: 'iife',
-  target: 'chrome122',
+  target: 'chrome123',
   outdir: 'dist',
 })

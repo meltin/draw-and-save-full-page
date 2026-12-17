@@ -5,7 +5,7 @@
   "description": "__MSG_description__",
   "version": "0.1.0",
   "default_locale": "en",
-  "minimum_chrome_version": "122",
+  "minimum_chrome_version": "123",
   "permissions": ["activeTab", "scripting", "offscreen"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html" }
