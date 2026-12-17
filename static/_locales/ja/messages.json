@@ -1,0 +1,15 @@
+{
+  "name": { "message": "ページに描いて、まるごと保存 - Draw & Save Full Page" },
+  "description": { "message": "ページ全体を自動でスクロールして、画面の解像度のまま PNG か PDF で保存します。" },
+  "heading": { "message": "ページ全体を保存" },
+  "stop": { "message": "ここまでで保存" },
+  "capturing": { "message": "撮影中です。このタブを表示したままにしてください。" },
+  "saving": { "message": "保存しています…" },
+  "saved": { "message": "保存しました。" },
+  "savedFiles": { "message": "長いページなので、$1 個のファイルに分けて保存しました。" },
+  "errorRestricted": { "message": "このページは Chrome の制限で撮影できません。" },
+  "errorTabChanged": { "message": "別のタブに切り替わったので中止しました。タブを表示したまま、もう一度試してください。" },
+  "errorResized": { "message": "ウィンドウの大きさが変わったので中止しました。もう一度試してください。" },
+  "errorPinchZoom": { "message": "ページがピンチ操作で拡大されています。元の大きさに戻してから試してください。" },
+  "errorUnknown": { "message": "撮影できませんでした。ページを再読み込みして、もう一度試してください。" }
+}

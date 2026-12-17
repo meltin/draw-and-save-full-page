@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "short_name": "Draw & Save",
+  "description": "__MSG_description__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "minimum_chrome_version": "122",
+  "permissions": ["activeTab", "scripting", "offscreen"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" }
+}

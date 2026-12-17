@@ -1,0 +1,15 @@
+{
+  "name": { "message": "Draw & Save Full Page" },
+  "description": { "message": "Save the whole page as a PNG or PDF at full resolution. It scrolls for you." },
+  "heading": { "message": "Save the whole page" },
+  "stop": { "message": "Stop here and save" },
+  "capturing": { "message": "Capturing. Keep this tab in front." },
+  "saving": { "message": "Saving…" },
+  "saved": { "message": "Saved." },
+  "savedFiles": { "message": "Saved as $1 files, because the page is long." },
+  "errorRestricted": { "message": "Chrome does not allow capturing this page." },
+  "errorTabChanged": { "message": "Stopped because another tab came to the front. Keep the tab in front and try again." },
+  "errorResized": { "message": "Stopped because the window size changed. Please try again." },
+  "errorPinchZoom": { "message": "The page is pinch-zoomed. Zoom back out and try again." },
+  "errorUnknown": { "message": "Could not capture the page. Reload it and try again." }
+}

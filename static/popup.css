@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light dark;
+  font: 13px/1.5 system-ui, sans-serif;
+}
+body {
+  width: 220px;
+  margin: 0;
+  padding: 14px;
+}
+[hidden] {
+  display: none !important;
+}
+h1 {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+#start {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+button {
+  width: 100%;
+  padding: 7px 0;
+  font: inherit;
+}
+progress {
+  width: 100%;
+  margin-bottom: 8px;
+}
+#note {
+  margin: 10px 0 0;
+}
+#note:empty {
+  display: none;
+}
+#note.failed {
+  color: light-dark(#b3261e, #f2b8b5);
+}
