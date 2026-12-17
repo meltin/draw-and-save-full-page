@@ -116,6 +116,12 @@ export class Extension {
     expect(this.#completed).toEqual([])
   }
 
+  /** 拡張の画面で読み込み直したのと同じ操作。開いているページには、前のスクリプトが残る。 */
+  async reload(): Promise<void> {
+    await this.#browser.send('Extensions.loadUnpacked', { path: extensionPath })
+    await this.page.bringToFront()
+  }
+
   /** popup から描き始める。popup は自分で閉じる。 */
   async startDrawing(): Promise<void> {
     const popup = await this.openPopup()

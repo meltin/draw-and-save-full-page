@@ -170,6 +170,42 @@ test.describe('直す', () => {
     await expect(marks).toHaveCount(2)
   })
 
+  test('ページの入力欄や iframe にフォーカスが残っていても、描けば取り消しのキーが効く', async ({ extension }) => {
+    const { page } = extension
+    const marks = page.locator('draw-and-save .mark')
+    await extension.open(`${white(700)}<input style="position:fixed;top:600px;left:0"><div id="shadow"></div>
+      <iframe srcdoc="<input>" style="position:fixed;top:600px;left:300px"></iframe>
+      <script>document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML = '<input>'</script>`)
+    await extension.startDrawing()
+    const focuses = [
+      () => document.querySelector('input')?.focus(),
+      () => document.querySelector('#shadow')?.shadowRoot?.querySelector('input')?.focus(),
+      () => document.querySelector('iframe')?.contentDocument?.querySelector('input')?.focus(),
+    ]
+    for (const focus of focuses) {
+      await page.evaluate(focus)
+      await extension.stroke([[100, 100], [200, 100]])
+      await expect(marks).toHaveCount(1)
+      await page.keyboard.press('ControlOrMeta+z')
+      await expect(marks).toHaveCount(0)
+    }
+  })
+
+  test('拡張を入れ直しても、ページに残った前のスクリプトが取り消しのキーを横取りしない', async ({ extension }) => {
+    const { page } = extension
+    const marks = page.locator('draw-and-save .mark')
+    await extension.open(white(700))
+    await extension.startDrawing()
+    await extension.stroke([[100, 100], [200, 100]])
+    await extension.reload()
+    await extension.startDrawing()
+    await expect(marks).toHaveCount(0)
+    await extension.stroke([[100, 200], [200, 200]])
+    await expect(marks).toHaveCount(1)
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(marks).toHaveCount(0)
+  })
+
   test('閉じると写らず、もう一度開くと戻る', async ({ extension }) => {
     await extension.open(white(700))
     await extension.startDrawing()

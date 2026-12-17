@@ -421,8 +421,18 @@ class Drawing {
     this.#updateInteraction()
     this.#surface.classList.toggle('text-tool', tool === 'text')
     // ページの入力欄に残ったままだと、1 文字キーがそこに入ってしまう
-    if (tool !== 'select' && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    if (tool !== 'select') this.#blurPage()
     this.#render()
+  }
+
+  /** ページの入力欄や埋め込みの枠から、キー入力を取り戻す。 */
+  #blurPage(): void {
+    let element = document.activeElement
+    while (element instanceof HTMLElement && element !== this.#host) {
+      const inner = chrome.dom.openOrClosedShadowRoot(element)?.activeElement
+      if (!inner) return element.blur()
+      element = inner
+    }
   }
 
   #run(command: Command): void {
@@ -477,6 +487,12 @@ class Drawing {
   #onKey(event: KeyboardEvent): void {
     // 日本語の変換中の Esc や文字は、変換のもの
     if (event.isComposing || this.#isCapturing) return
+    // 拡張を入れ直すと、前のスクリプトもページに残る。キーを横取りしないように手を引く
+    if (!this.#host.isConnected) {
+      this.#listeners?.abort()
+      this.#listeners = null
+      return
+    }
     const target = event.composedPath()[0]
     const handled = target === this.#editor?.element ? this.#onEditorKey(event) : this.#onToolKey(event, target)
     if (!handled) return
@@ -492,8 +508,10 @@ class Drawing {
 
   #onToolKey(event: KeyboardEvent, target: EventTarget | undefined): boolean {
     if (isEditable(target) || event.altKey) return false
+    // かな入力のままでも効くように、英字でなければ押した場所で見る
+    const letter = /^[a-z]$/i.test(event.key) ? event.key : event.code.slice(3)
     if (event.metaKey || event.ctrlKey) {
-      if (event.key.toLowerCase() !== 'z') return false
+      if (letter.toLowerCase() !== 'z') return false
       this.#run(event.shiftKey ? 'redo' : 'undo')
       return true
     }
@@ -507,8 +525,7 @@ class Drawing {
       this.#setHistory(commit(this.#history, this.#without(selected)))
       return true
     }
-    // かな入力のままでも効くように、英字でなければ押した場所で見る
-    const tool = event.shiftKey ? undefined : toolForKey(/^[a-z]$/i.test(event.key) ? event.key : event.code.slice(3))
+    const tool = event.shiftKey ? undefined : toolForKey(letter)
     if (!tool) return false
     if (tool !== this.#tool) this.#pick(tool)
     return true
@@ -574,6 +591,7 @@ class Drawing {
     onEnd: () => void,
     onCancel: () => void,
   ): void {
+    this.#blurPage()
     const controller = new AbortController()
     const listen = (type: 'pointermove' | 'pointerup' | 'pointercancel', listener: (event: PointerEvent) => void) =>
       element.addEventListener(
