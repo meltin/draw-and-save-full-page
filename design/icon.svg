@@ -1,19 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="100 100 824 824" role="img" aria-labelledby="title">
+  <title id="title">Draw &amp; Save Full Page</title>
   <defs>
     <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2b93ff" />
-      <stop offset="1" stop-color="#0a69f5" />
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F0F0F3"/>
     </linearGradient>
-    <clipPath id="frame"><rect x="4" y="4" width="120" height="120" rx="28" /></clipPath>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#ground)" />
-  <!-- 下まで続くページ -->
-  <g clip-path="url(#frame)">
-    <rect x="30" y="22" width="68" height="130" rx="9" fill="#fff" />
-    <g stroke="#c3cbd8" stroke-width="7" stroke-linecap="round">
-      <path d="M43 36h30M49 69h28M43 101h42M43 117h42" />
-    </g>
+  <!-- LookHere のアイコンから、macOS 用の余白と影を除いたもの。白いツールバーに溶けないように縁を付ける -->
+  <rect x="103" y="103" width="818" height="818" rx="186" fill="url(#ground)" stroke="#000" stroke-opacity="0.2" stroke-width="6"/>
+  <g transform="translate(399 583)">
+    <!-- 見てほしい場所 -->
+    <circle cx="351" cy="-213" r="93" fill="#FF3B30"/>
+    <!-- 一回転する矢印の軸 -->
+    <path d="M -210 93 C -151 45, -53 8, 15 24 C 52 33, 85 25, 106 59 C 125 90, 115 123, 88 140 C 59 158, 25 150, 5 120 C -15 88, 7 61, 15 24 C 28 -33, 111 -92, 214 -127" fill="none" stroke="#0A84FF" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- 矢じり -->
+    <path d="M 175 -4 Q 196 -71, 217 -129 Q 152 -137, 89 -148" fill="none" stroke="#0A84FF" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <!-- 手描きの丸 -->
-  <path d="M94 57C80 45 39 48 33 67c-5 18 26 25 48 20 19-4 29-19 17-30-7-7-19-10-32-9" fill="none" stroke="#ff3b30" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
 </svg>
